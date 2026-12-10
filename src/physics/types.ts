@@ -1,0 +1,47 @@
+import type { BallId, CueStrike, PocketId, Point } from '../table/types'
+
+export type SimulationEventType = 'collision' | 'cushion' | 'pot'
+
+export interface SimulationEvent {
+  type: SimulationEventType
+  /** Time in milliseconds since strike */
+  timeMs: number
+  ballId: BallId
+  otherBallId?: BallId
+  cushion?: string
+  pocketId?: PocketId
+  incidentSpeed: number
+}
+
+export interface SimulateOptions {
+  /** Whether to record full sampled polyline paths per ball (disable during fast search) */
+  recordPaths?: boolean
+  /** Maximum simulation time in seconds before halting (default 14 s) */
+  maxTimeSeconds?: number
+  /** Minimum point spacing in metres for path sampling (default 0.008 m) */
+  pathMinSpacing?: number
+}
+
+export interface SimulationResult {
+  /** Sampled 2D path in metres per ball (when recordPaths is true; otherwise start/end/event points) */
+  paths: Record<string, Point[]>
+  events: SimulationEvent[]
+  /** Final resting position in metres for every ball still on the table */
+  finalPositions: Record<string, Point>
+  /** Ball IDs pocketed, in the order they dropped */
+  pocketedBalls: { id: BallId; pocketId?: PocketId; timeMs: number }[]
+  /** First object ball contacted by the cue ball, or null if none */
+  firstHitBallId: BallId | null
+  /** Whether the cue ball was pocketed */
+  cueBallScratched: boolean
+  /** Number of rail/knuckle contacts by the cue ball */
+  cueBallRailContacts: number
+  /** Whether any ball hit a rail or was pocketed after the first ball-ball contact (legal rail requirement) */
+  legalRailOrPotAfterHit: boolean
+  /** True if all balls came to rest cleanly without exceeding time or collision depth */
+  stoppedCleanly: boolean
+  /** Cue strike applied */
+  strike: CueStrike
+  /** Aim angle in radians (+x = 0, +y = PI/2) */
+  aimAngle: number
+}
