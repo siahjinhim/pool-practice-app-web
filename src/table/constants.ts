@@ -58,12 +58,12 @@ export const POCKETS: readonly PocketSpec[] = [
 
 /** Aiming targets inside each pocket mouth (in metres) */
 export const POCKET_AIM_TARGETS: Record<PocketSpec['id'], { x: number; y: number }> = {
-  'top-left': { x: -HALF_LENGTH + 0.012, y: HALF_WIDTH - 0.012 },
-  'top-middle': { x: 0, y: HALF_WIDTH + 0.008 },
-  'top-right': { x: HALF_LENGTH - 0.012, y: HALF_WIDTH - 0.012 },
-  'bottom-left': { x: -HALF_LENGTH + 0.012, y: -HALF_WIDTH + 0.012 },
-  'bottom-middle': { x: 0, y: -HALF_WIDTH - 0.008 },
-  'bottom-right': { x: HALF_LENGTH - 0.012, y: -HALF_WIDTH + 0.012 },
+  'top-left': { x: -HALF_LENGTH + 0.024, y: HALF_WIDTH - 0.024 },
+  'top-middle': { x: 0, y: HALF_WIDTH + 0.004 },
+  'top-right': { x: HALF_LENGTH - 0.024, y: HALF_WIDTH - 0.024 },
+  'bottom-left': { x: -HALF_LENGTH + 0.024, y: -HALF_WIDTH + 0.024 },
+  'bottom-middle': { x: 0, y: -HALF_WIDTH - 0.004 },
+  'bottom-right': { x: HALF_LENGTH - 0.024, y: -HALF_WIDTH + 0.024 },
 }
 
 /** Standard table spots in metres */

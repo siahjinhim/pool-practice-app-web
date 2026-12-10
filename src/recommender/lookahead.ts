@@ -51,15 +51,16 @@ export function planNextTwoBalls(startLayout: Layout, maxDepth = 2): LookaheadSt
     } | null = null
 
     for (const pg of pocketGeoms.slice(0, 2)) {
+      const d = Math.max(0.18, pg.cueToGhostDist)
+      const shifts = [0, 0.0012, -0.0012, 0.0028, -0.0028]
       for (const strike of strikes) {
-        const offsets = [0, 0.01, -0.01, 0.02, -0.02]
-        for (const da of offsets) {
-          const sim = simulate(currentLayout, strike, pg.aimAngle + da, {
+        for (const shift of shifts) {
+          const sim = simulate(currentLayout, strike, pg.aimAngle + shift / d, {
             recordPaths: true,
             maxTimeSeconds: 9,
             pathMinSpacing: 0.02,
           })
-          if (!isCleanDirectPot(sim, target.id, pg.pocket.id)) continue
+          if (!isCleanDirectPot(sim, target.id, pg.pocket.id, target.position)) continue
           const cueStop = sim.finalPositions['cue']
           if (!cueStop) continue
 

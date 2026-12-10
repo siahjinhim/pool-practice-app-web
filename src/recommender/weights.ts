@@ -27,7 +27,7 @@ export const SHOT_WEIGHTS = {
   nextBallTooClosePenalty: 14, // when cue finishes jammed within 14 cm of next ball
   nextBallRailFrozenPenalty: 10, // when cue finishes stuck right on a rail
   lookaheadSecondBallBonus: -12, // reward when the ball after next is also makeable
-  disturbancePenalty: 28, // penalty for unintentionally bumping other balls
+  disturbancePenalty: 58, // strong penalty for unintentionally bumping other balls
 
   // 3. Fewer cue ball rail contacts (strongly prevents 5-rail draw beating 1-rail follow!)
   railContactLinear: 9, // per rail contact

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { BALL_DIAMETER, type Layout } from '../table'
+import { BALL_DIAMETER, MAX_BALL_Y, type Layout } from '../table'
 import { simulate } from '../physics'
 import { isCleanDirectPot } from './directPot'
 import { recommendShot } from './recommender'
@@ -21,7 +21,8 @@ function verifyRecommendationByResimulation(layout: Layout, rec: ShotRecommendat
 
   if (rec.kind === 'direct-pot') {
     expect(rec.targetPocketId).toBeDefined()
-    expect(isCleanDirectPot(resim, rec.targetBallId!, rec.targetPocketId!)).toBe(true)
+    const targetStart = layout.balls.find((b) => b.id === rec.targetBallId)?.position
+    expect(isCleanDirectPot(resim, rec.targetBallId!, rec.targetPocketId!, targetStart)).toBe(true)
     expect(rec.landingZone && rec.landingZone.length >= 3).toBe(true)
     expect(rec.ghostBall).toBeDefined()
   } else if (rec.kind === 'kick-1-rail' || rec.kind === 'kick-2-rail') {
@@ -174,6 +175,35 @@ describe('Section 4.5 Shot Recommender Tests', () => {
     expect(rec.targetBallId).toBe(1)
     expect(rec.simulation!.cueBallRailContacts).toBeLessThanOrEqual(2)
     expect(rec.strike!.power).toBeLessThanOrEqual(6)
+    verifyRecommendationByResimulation(layout, rec)
+  })
+
+  it('8. Regression: long cut shot uses distance-scaled throw compensation to pot cleanly', () => {
+    const layout: Layout = {
+      balls: [
+        { id: 'cue', position: { x: -0.5, y: -0.2 } },
+        { id: 10, position: { x: 0.08, y: 0.28 } },
+      ],
+    }
+    const rec = recommendShot(layout)
+    expect(rec.kind).toBe('direct-pot')
+    expect(rec.targetBallId).toBe(10)
+    expect(rec.targetPocketId).toBe('top-right')
+    verifyRecommendationByResimulation(layout, rec)
+  })
+
+  it('9. Regression: object ball frozen to top rail pots cleanly down the rail into corner', () => {
+    const layout: Layout = {
+      balls: [
+        { id: 'cue', position: { x: -0.25, y: 0.3 } },
+        { id: 1, position: { x: 0.55, y: MAX_BALL_Y } },
+        { id: 2, position: { x: 0.4, y: -0.3 } },
+      ],
+    }
+    const rec = recommendShot(layout)
+    expect(rec.kind).toBe('direct-pot')
+    expect(rec.targetBallId).toBe(1)
+    expect(rec.targetPocketId).toBe('top-right')
     verifyRecommendationByResimulation(layout, rec)
   })
 })

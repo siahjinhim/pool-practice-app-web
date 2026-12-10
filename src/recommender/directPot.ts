@@ -1,4 +1,6 @@
 import {
+  MAX_BALL_X,
+  MAX_BALL_Y,
   getSortedObjectBalls,
   type BallId,
   type BallPlacement,
@@ -30,16 +32,30 @@ export interface DirectPotCandidate {
 }
 
 /**
+ * Determine which rail (if any) a ball starts nearly frozen to.
+ */
+function startingFrozenRail(pos: Point): string | null {
+  const tol = 0.012
+  if (pos.y >= MAX_BALL_Y - tol) return 'L'
+  if (pos.y <= -MAX_BALL_Y + tol) return 'l'
+  if (pos.x >= MAX_BALL_X - tol) return 'S'
+  if (pos.x <= -MAX_BALL_X + tol) return 's'
+  return null
+}
+
+/**
  * Verify that a simulation result cleanly pockets `targetId` directly into `expectedPocketId`:
  * - cue ball hits targetId first
  * - cue ball does not scratch
  * - targetId is pocketed into expectedPocketId
  * - targetId did NOT bounce off a rail or collide with another object ball before being pocketed
+ *   (if target starts frozen to a rail, sliding along that same rail into a corner is permitted)
  */
 export function isCleanDirectPot(
   res: SimulationResult,
   targetId: ObjectBallId,
   expectedPocketId: PocketId,
+  targetStartPos?: Point,
 ): boolean {
   if (!res.stoppedCleanly) return false
   if (res.firstHitBallId !== targetId) return false
@@ -49,6 +65,7 @@ export function isCleanDirectPot(
   if (!potRecord || potRecord.pocketId !== expectedPocketId) return false
 
   const potTime = potRecord.timeMs
+  const allowedSlideRail = targetStartPos ? startingFrozenRail(targetStartPos) : null
 
   for (const ev of res.events) {
     if (ev.timeMs > potTime) break
@@ -57,7 +74,8 @@ export function isCleanDirectPot(
       ev.type === 'cushion' &&
       ev.ballId === targetId &&
       ev.cushion !== undefined &&
-      ev.cushion !== 'knuckle'
+      ev.cushion !== 'knuckle' &&
+      ev.cushion !== allowedSlideRail
     ) {
       return false
     }
@@ -92,23 +110,27 @@ export function buildPostShotLayout(
 }
 
 /**
- * Try the geometric aim angle and small throw-compensation offsets to find an aim angle
+ * Try the geometric aim angle and distance-scaled throw-compensation offsets to find an aim angle
  * that cleanly pots the target ball under full spin/throw physics.
+ * Scaling offsets by 1 / cueToGhostDist keeps contact-point steps fine on long shots and wide enough on short shots.
  */
 function findPottingAimWithThrowCompensation(
   layout: Layout,
   pocketGeom: PocketCandidateGeometry,
   strike: CueStrike,
   targetId: ObjectBallId,
+  targetStartPos: Point,
 ): { aimAngle: number; sim: SimulationResult } | null {
-  const offsets = [0, 0.008, -0.008, 0.017, -0.017, 0.026, -0.026]
-  for (const delta of offsets) {
-    const aim = pocketGeom.aimAngle + delta
+  // Lateral shift at the ghost ball in metres (~0.6 mm .. 4.5 mm -> ~0.6 deg .. 4.5 deg OB throw compensation)
+  const d = Math.max(0.18, pocketGeom.cueToGhostDist)
+  const lateralShiftsM = [0, 0.0008, -0.0008, 0.0018, -0.0018, 0.0032, -0.0032, 0.005, -0.005]
+  for (const shift of lateralShiftsM) {
+    const aim = pocketGeom.aimAngle + shift / d
     const sim = simulate(layout, strike, aim, {
       recordPaths: false,
       maxTimeSeconds: 11,
     })
-    if (isCleanDirectPot(sim, targetId, pocketGeom.pocket.id)) {
+    if (isCleanDirectPot(sim, targetId, pocketGeom.pocket.id, targetStartPos)) {
       return { aimAngle: aim, sim }
     }
   }
@@ -268,6 +290,7 @@ export function searchDirectPots(
         pocketGeom,
         strike,
         targetBall.id,
+        targetBall.position,
       )
       if (!found) continue
       pocketPotCount++
@@ -347,7 +370,7 @@ export function searchDirectPots(
       if (pRes.cueBallScratched) {
         scratchRiskCount++
       }
-      if (isCleanDirectPot(pRes, targetBall.id, cand.pocketGeom.pocket.id)) {
+      if (isCleanDirectPot(pRes, targetBall.id, cand.pocketGeom.pocket.id, targetBall.position)) {
         marginPots++
       }
     }

@@ -179,6 +179,7 @@ export function simulate(
   const maxSteps = Math.ceil(maxTimeSeconds / SIMULATION_DT)
   let prevOutcomeCount = 0
   let stoppedCleanly = true
+  const pathEndedInPocket = new Array<boolean>(vendorBalls.length).fill(false)
 
   for (let step = 0; step < maxSteps; step++) {
     const ok = table.advance(SIMULATION_DT)
@@ -191,7 +192,15 @@ export function simulate(
     if (recordPaths) {
       for (let i = 0; i < vendorBalls.length; i++) {
         const b = vendorBalls[i]!
-        if (b.state === State.InPocket) continue
+        if (pathEndedInPocket[i]) continue
+        if (b.state === State.Falling || b.state === State.InPocket) {
+          // Record the exact pocket-entry point once, then stop tracing inside the pocket liner
+          const pt = { x: b.pos.x, y: b.pos.y }
+          paths[String(idByBallIndex[i]!)]!.push(pt)
+          lastRecorded[i] = pt
+          pathEndedInPocket[i] = true
+          continue
+        }
         const last = lastRecorded[i]!
         const dx = b.pos.x - last.x
         const dy = b.pos.y - last.y
