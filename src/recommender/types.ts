@@ -1,0 +1,47 @@
+import type { CueStrike, ObjectBallId, PocketId, Point } from '../table'
+import type { SimulationResult } from '../physics'
+
+export type RecommendationKind =
+  | 'direct-pot'
+  | 'kick-1-rail'
+  | 'kick-2-rail'
+  | 'legal-hit-only'
+  | 'no-shot'
+
+export interface LookaheadStep {
+  ballId: ObjectBallId
+  pocketId?: PocketId
+  cuePath: Point[]
+  objectPath: Point[]
+  ghostBall?: Point
+  finalCuePosition?: Point
+  isPot: boolean
+}
+
+export interface ShotRecommendation {
+  kind: RecommendationKind
+  /** Short plain-English headline label */
+  label: string
+  /** One short sentence built from templates explaining why this shot was chosen */
+  reason: string
+  /** True for kicks and general disclaimer; UI always reminds that paths are approximate */
+  isApproximate: boolean
+  /** Lowest-numbered target ball being played */
+  targetBallId: ObjectBallId | null
+  /** Target pocket if a pot is being played */
+  targetPocketId?: PocketId
+  /** Recommended cue strike */
+  strike?: CueStrike
+  /** Aim angle in radians (+x = 0, +y = PI/2) */
+  aimAngle?: number
+  /** Ghost ball position (cue ball centre at ideal first contact) */
+  ghostBall?: Point
+  /** Full physics-simulated result of the chosen shot */
+  simulation?: SimulationResult
+  /** Shaded landing zone polygon (metres) around cue ball stopping points from perturbation sims */
+  landingZone?: Point[]
+  /** Rough simulated position plan for up to the next two balls */
+  nextTwoBalls?: LookaheadStep[]
+  /** Wall-clock compute time in ms (for diagnostics) */
+  computeTimeMs: number
+}

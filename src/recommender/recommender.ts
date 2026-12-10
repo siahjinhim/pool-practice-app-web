@@ -1,0 +1,253 @@
+import {
+  getCueBall,
+  getLowestObjectBall,
+  getSortedObjectBalls,
+  type Layout,
+  type Point,
+} from '../table'
+import { simulate } from '../physics'
+import { buildPostShotLayout, searchDirectPots } from './directPot'
+import { canCueReachTargetDirectly, pocketLabel } from './geometry'
+import { searchOneRailKick, searchSimpleLegalHit, searchTwoRailKick } from './kicks'
+import { planNextTwoBalls } from './lookahead'
+import { buildDirectPotReason, buildKickReason, buildLegalHitReason } from './reason'
+import type { ShotRecommendation } from './types'
+import { computeLandingZone } from './uncertainty'
+import { SHOT_WEIGHTS } from './weights'
+
+function nowMs(): number {
+  return typeof performance !== 'undefined' ? performance.now() : Date.now()
+}
+
+/**
+ * Compute ghost ball contact point for a given simulation (the cue ball's exact position at first contact).
+ */
+function findGhostBallFromPath(
+  cuePath: readonly Point[],
+  objStart: Point,
+): Point | undefined {
+  if (cuePath.length === 0) return undefined
+  let best = cuePath[0]!
+  let bestD = Math.hypot(best.x - objStart.x, best.y - objStart.y)
+  for (let i = 1; i < cuePath.length; i++) {
+    const p = cuePath[i]!
+    const d = Math.hypot(p.x - objStart.x, p.y - objStart.y)
+    if (d < bestD) {
+      bestD = d
+      best = p
+    }
+  }
+  return best
+}
+
+/**
+ * Main shot recommender entry point (Section 4.3).
+ * Every returned path comes strictly from the physics simulation.
+ */
+export function recommendShot(layout: Layout): ShotRecommendation {
+  const start = nowMs()
+  const cueBall = getCueBall(layout)
+  const lowestBall = getLowestObjectBall(layout)
+
+  if (!cueBall || !lowestBall) {
+    return {
+      kind: 'no-shot',
+      label: 'Place the cue ball and at least one object ball',
+      reason: 'Add a cue ball and an object ball on the table to get a shot suggestion.',
+      isApproximate: true,
+      targetBallId: null,
+      computeTimeMs: nowMs() - start,
+    }
+  }
+
+  const sortedObjs = getSortedObjectBalls(layout)
+  const isLastBall = sortedObjs.length === 1
+  const nextBallId = sortedObjs.length > 1 ? sortedObjs[1]!.id : null
+
+  // Step 1: check whether the cue ball can reach the lowest-numbered ball directly
+  const reachability = canCueReachTargetDirectly(
+    cueBall.position,
+    lowestBall.position,
+    lowestBall.id,
+    layout,
+  )
+
+  // Step 2a: directly reachable -> search direct pots
+  if (reachability.reachable) {
+    const directCandidates = searchDirectPots(layout, cueBall.position, lowestBall)
+
+    if (directCandidates.length > 0) {
+      // Run 2-ball lookahead on top 3 candidates when there are multiple balls left
+      const topCandidates = directCandidates.slice(0, isLastBall ? 1 : 3)
+      let winner = topCandidates[0]!
+      let winnerLookahead = isLastBall
+        ? []
+        : planNextTwoBalls(buildPostShotLayout(layout, winner.sim), 2)
+      let bestCombinedScore =
+        winner.finalScore +
+        (winnerLookahead.length >= 2 ? SHOT_WEIGHTS.lookaheadSecondBallBonus : 0)
+
+      if (!isLastBall && topCandidates.length > 1) {
+        for (let i = 1; i < topCandidates.length; i++) {
+          const cand = topCandidates[i]!
+          const plan = planNextTwoBalls(buildPostShotLayout(layout, cand.sim), 2)
+          const combined =
+            cand.finalScore + (plan.length >= 2 ? SHOT_WEIGHTS.lookaheadSecondBallBonus : 0)
+          if (combined < bestCombinedScore) {
+            bestCombinedScore = combined
+            winner = cand
+            winnerLookahead = plan
+          }
+        }
+      }
+
+      // Re-simulate the winning shot with full high-res paths
+      const fullSim = simulate(layout, winner.strike, winner.aimAngle, {
+        recordPaths: true,
+        maxTimeSeconds: 12,
+      })
+      const cueStop = fullSim.finalPositions['cue']
+      const landing = cueStop
+        ? computeLandingZone(layout, winner.strike, winner.aimAngle, cueStop)
+        : undefined
+
+      const avoidedScratch = directCandidates.some((c) => c.scratchRiskCount > 0) && winner.scratchRiskCount === 0
+
+      return {
+        kind: 'direct-pot',
+        label: `Pot the ${lowestBall.id}-ball into the ${pocketLabel(winner.pocketGeom.pocket.id)}`,
+        reason: buildDirectPotReason({
+          targetBallId: lowestBall.id,
+          pocketId: winner.pocketGeom.pocket.id,
+          nextBallId,
+          hasNextDirectPot: winner.hasNextDirectPot,
+          cueRailContacts: fullSim.cueBallRailContacts,
+          strike: winner.strike,
+          isLastBall,
+          avoidedScratch,
+        }),
+        isApproximate: true,
+        targetBallId: lowestBall.id,
+        targetPocketId: winner.pocketGeom.pocket.id,
+        strike: winner.strike,
+        aimAngle: winner.aimAngle,
+        ghostBall: winner.pocketGeom.ghostBall,
+        simulation: fullSim,
+        landingZone: landing?.polygon,
+        nextTwoBalls: winnerLookahead,
+        computeTimeMs: nowMs() - start,
+      }
+    }
+
+    // Step 2c: directly reachable, but no clean direct pot -> say "no good pot found" + simplest legal hit if possible
+    const legalHit = searchSimpleLegalHit(
+      layout,
+      cueBall.position,
+      lowestBall.position,
+      lowestBall.id,
+      reachability.clearAimAngles,
+    )
+
+    if (legalHit) {
+      const fullSim = simulate(layout, legalHit.strike, legalHit.aimAngle, {
+        recordPaths: true,
+        maxTimeSeconds: 12,
+      })
+      const cueStop = fullSim.finalPositions['cue']
+      const landing = cueStop
+        ? computeLandingZone(layout, legalHit.strike, legalHit.aimAngle, cueStop)
+        : undefined
+      const ghostBall = findGhostBallFromPath(fullSim.paths['cue'] ?? [], lowestBall.position)
+
+      return {
+        kind: 'legal-hit-only',
+        label: `No good pot found — legal hit only on the ${lowestBall.id}-ball`,
+        reason: buildLegalHitReason(lowestBall.id),
+        isApproximate: true,
+        targetBallId: lowestBall.id,
+        strike: legalHit.strike,
+        aimAngle: legalHit.aimAngle,
+        ghostBall,
+        simulation: fullSim,
+        landingZone: landing?.polygon,
+        nextTwoBalls: [],
+        computeTimeMs: nowMs() - start,
+      }
+    }
+
+    return {
+      kind: 'no-shot',
+      label: 'No good pot found',
+      reason: `No clean direct pot or simple legal hit could be found on the ${lowestBall.id}-ball.`,
+      isApproximate: true,
+      targetBallId: lowestBall.id,
+      computeTimeMs: nowMs() - start,
+    }
+  }
+
+  // Step 2b: snookered -> try 1-rail kick, then 2-rail kick
+  const kick1 = searchOneRailKick(layout, cueBall.position, lowestBall.position, lowestBall.id)
+  if (kick1) {
+    const fullSim = simulate(layout, kick1.strike, kick1.aimAngle, {
+      recordPaths: true,
+      maxTimeSeconds: 12,
+    })
+    const cueStop = fullSim.finalPositions['cue']
+    const landing = cueStop
+      ? computeLandingZone(layout, kick1.strike, kick1.aimAngle, cueStop)
+      : undefined
+    const ghostBall = findGhostBallFromPath(fullSim.paths['cue'] ?? [], lowestBall.position)
+
+    return {
+      kind: 'kick-1-rail',
+      label: `1-rail kick at the ${lowestBall.id}-ball (approximate)`,
+      reason: buildKickReason(lowestBall.id, 1, kick1.pottedTarget),
+      isApproximate: true,
+      targetBallId: lowestBall.id,
+      strike: kick1.strike,
+      aimAngle: kick1.aimAngle,
+      ghostBall,
+      simulation: fullSim,
+      landingZone: landing?.polygon,
+      nextTwoBalls: [],
+      computeTimeMs: nowMs() - start,
+    }
+  }
+
+  const kick2 = searchTwoRailKick(layout, cueBall.position, lowestBall.position, lowestBall.id)
+  if (kick2) {
+    const fullSim = simulate(layout, kick2.strike, kick2.aimAngle, {
+      recordPaths: true,
+      maxTimeSeconds: 12,
+    })
+    const cueStop = fullSim.finalPositions['cue']
+    const landing = cueStop
+      ? computeLandingZone(layout, kick2.strike, kick2.aimAngle, cueStop)
+      : undefined
+    const ghostBall = findGhostBallFromPath(fullSim.paths['cue'] ?? [], lowestBall.position)
+
+    return {
+      kind: 'kick-2-rail',
+      label: `2-rail kick at the ${lowestBall.id}-ball (approximate)`,
+      reason: buildKickReason(lowestBall.id, 2, kick2.pottedTarget),
+      isApproximate: true,
+      targetBallId: lowestBall.id,
+      strike: kick2.strike,
+      aimAngle: kick2.aimAngle,
+      ghostBall,
+      simulation: fullSim,
+      landingZone: landing?.polygon,
+      nextTwoBalls: [],
+      computeTimeMs: nowMs() - start,
+    }
+  }
+
+  return {
+    kind: 'no-shot',
+    label: `No valid kick found for the ${lowestBall.id}-ball`,
+    reason: `The ${lowestBall.id}-ball is snookered and no reliable 1-rail or 2-rail kick was found.`,
+    isApproximate: true,
+    targetBallId: lowestBall.id,
+    computeTimeMs: nowMs() - start,
+  }
+}

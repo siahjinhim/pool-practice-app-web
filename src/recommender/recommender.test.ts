@@ -1,0 +1,179 @@
+import { describe, expect, it } from 'vitest'
+import { BALL_DIAMETER, type Layout } from '../table'
+import { simulate } from '../physics'
+import { isCleanDirectPot } from './directPot'
+import { recommendShot } from './recommender'
+import type { ShotRecommendation } from './types'
+
+/**
+ * Independently re-simulate a recommendation from scratch to verify it truly does what the screen claims.
+ */
+function verifyRecommendationByResimulation(layout: Layout, rec: ShotRecommendation): void {
+  if (rec.kind === 'no-shot') return
+  expect(rec.strike).toBeDefined()
+  expect(rec.aimAngle).toBeDefined()
+  expect(rec.targetBallId).not.toBeNull()
+
+  const resim = simulate(layout, rec.strike!, rec.aimAngle!, { recordPaths: true })
+  expect(resim.stoppedCleanly).toBe(true)
+  expect(resim.cueBallScratched).toBe(false)
+  expect(resim.firstHitBallId).toBe(rec.targetBallId)
+
+  if (rec.kind === 'direct-pot') {
+    expect(rec.targetPocketId).toBeDefined()
+    expect(isCleanDirectPot(resim, rec.targetBallId!, rec.targetPocketId!)).toBe(true)
+    expect(rec.landingZone && rec.landingZone.length >= 3).toBe(true)
+    expect(rec.ghostBall).toBeDefined()
+  } else if (rec.kind === 'kick-1-rail' || rec.kind === 'kick-2-rail') {
+    expect(resim.legalRailOrPotAfterHit).toBe(true)
+    const firstHitEv = resim.events.find(
+      (e) => e.type === 'collision' && (e.ballId === 'cue' || e.otherBallId === 'cue'),
+    )
+    expect(firstHitEv).toBeDefined()
+    const preRails = resim.events.filter(
+      (e) => e.type === 'cushion' && e.ballId === 'cue' && e.timeMs < firstHitEv!.timeMs,
+    ).length
+    expect(preRails).toBe(rec.kind === 'kick-1-rail' ? 1 : 2)
+  } else if (rec.kind === 'legal-hit-only') {
+    expect(resim.legalRailOrPotAfterHit).toBe(true)
+  }
+}
+
+describe('Section 4.5 Shot Recommender Tests', () => {
+  it('1. Easy straight shot: pots cleanly, plans next ball, and finishes fast', () => {
+    const layout: Layout = {
+      balls: [
+        { id: 'cue', position: { x: 0.2, y: 0.1 } },
+        { id: 1, position: { x: 0.72, y: 0.36 } }, // straight into top-right corner
+        { id: 2, position: { x: 0.5, y: -0.3 } }, // open next ball into bottom-right
+        { id: 3, position: { x: -0.4, y: -0.25 } },
+      ],
+    }
+    const rec = recommendShot(layout)
+    expect(rec.kind).toBe('direct-pot')
+    expect(rec.targetBallId).toBe(1)
+    expect(rec.targetPocketId).toBe('top-right')
+    expect(rec.computeTimeMs).toBeLessThan(3500)
+    expect(rec.nextTwoBalls && rec.nextTwoBalls.length).toBeGreaterThanOrEqual(1)
+    verifyRecommendationByResimulation(layout, rec)
+  })
+
+  it('2. Blocked path (reachable target, all pockets blocked): reports no good pot and gives legal hit only', () => {
+    // 1-ball near centre, surrounded by blocking balls along all pocket lines while cue ball can still reach it
+    const layout: Layout = {
+      balls: [
+        { id: 'cue', position: { x: -0.5, y: 0 } },
+        { id: 1, position: { x: 0.0, y: 0 } },
+        // Block top-right, bottom-right, top-middle, bottom-middle, top-left, bottom-left lines from 1-ball
+        { id: 2, position: { x: 0.32, y: 0.16 } },
+        { id: 3, position: { x: 0.32, y: -0.16 } },
+        { id: 4, position: { x: 0.0, y: 0.25 } },
+        { id: 5, position: { x: 0.0, y: -0.25 } },
+        { id: 6, position: { x: -0.32, y: 0.16 } },
+        { id: 7, position: { x: -0.32, y: -0.16 } },
+      ],
+    }
+    const rec = recommendShot(layout)
+    expect(rec.kind).toBe('legal-hit-only')
+    expect(rec.label.toLowerCase()).toContain('no good pot')
+    expect(rec.targetBallId).toBe(1)
+    verifyRecommendationByResimulation(layout, rec)
+  })
+
+  it('3. Snookered 1-rail kick: finds legal approximate 1-rail kick', () => {
+    // Cue ball at (-0.6, 0), 1-ball at (0.6, 0), 2-ball & 3-ball directly blocking the straight corridor
+    const layout: Layout = {
+      balls: [
+        { id: 'cue', position: { x: -0.6, y: 0 } },
+        { id: 1, position: { x: 0.6, y: 0 } },
+        { id: 2, position: { x: -0.35, y: 0 } },
+        { id: 3, position: { x: -0.35, y: BALL_DIAMETER + 0.015 } },
+        { id: 4, position: { x: -0.35, y: -(BALL_DIAMETER + 0.015) } },
+      ],
+    }
+    const rec = recommendShot(layout)
+    expect(rec.kind).toBe('kick-1-rail')
+    expect(rec.label.toLowerCase()).toContain('approximate')
+    expect(rec.targetBallId).toBe(1)
+    verifyRecommendationByResimulation(layout, rec)
+  })
+
+  it('4. Deep snooker requiring a 2-rail kick: finds legal approximate 2-rail kick', () => {
+    // Cue ball in bottom-left; 1-ball tucked in top-right behind a tight crescent shield of balls
+    // blocking direct and all 1-rail approaches, leaving a 2-rail kick (e.g. bottom->right or top->right) open.
+    const layout: Layout = {
+      balls: [
+        { id: 'cue', position: { x: -0.9, y: -0.35 } },
+        { id: 1, position: { x: 0.92, y: 0.38 } },
+        // Crescent wall shielding 1-ball from direct, top-rail, bottom-rail, left-rail, and direct right-rail 1-rail kicks
+        { id: 2, position: { x: 0.72, y: 0.46 } },
+        { id: 3, position: { x: 0.72, y: 0.36 } },
+        { id: 4, position: { x: 0.74, y: 0.26 } },
+        { id: 5, position: { x: 0.80, y: 0.18 } },
+        { id: 6, position: { x: 0.89, y: 0.14 } },
+        { id: 7, position: { x: 0.80, y: 0.54 } },
+        { id: 8, position: { x: 0.98, y: 0.14 } },
+        // Block direct right-rail 1-rail shot from (-0.9, -0.35) to (1.24, 0.22)
+        { id: 9, position: { x: 0.40, y: 0.0 } },
+      ],
+    }
+    const rec = recommendShot(layout)
+    expect(rec.kind).toBe('kick-2-rail')
+    expect(rec.label.toLowerCase()).toContain('approximate')
+    expect(rec.targetBallId).toBe(1)
+    verifyRecommendationByResimulation(layout, rec)
+  })
+
+  it('5. Obvious scratch to avoid: chooses safe spin/speed that stays out of the pocket', () => {
+    // Straight-in shot on the 9-ball into top-right corner: natural follow follows straight into the corner pocket!
+    // Recommender MUST avoid the scratch (e.g. draw/stun/soft stop) and pass perturbation check.
+    const layout: Layout = {
+      balls: [
+        { id: 'cue', position: { x: 0.3, y: 0.15 } },
+        { id: 9, position: { x: 0.86, y: 0.43 } }, // dead-straight line into top-right (1.27, 0.635)
+      ],
+    }
+    const rec = recommendShot(layout)
+    expect(rec.kind).toBe('direct-pot')
+    expect(rec.targetBallId).toBe(9)
+    expect(rec.simulation?.cueBallScratched).toBe(false)
+    // Must not use high follow that follows into the corner pocket
+    expect(rec.strike!.tipsHigh).toBeLessThanOrEqual(0.5)
+    verifyRecommendationByResimulation(layout, rec)
+  })
+
+  it('6. Last ball: ignores position and picks safest low-risk pot', () => {
+    // Only the 9-ball remains, easy pot to bottom-right corner
+    const layout: Layout = {
+      balls: [
+        { id: 'cue', position: { x: 0.0, y: -0.1 } },
+        { id: 9, position: { x: 0.75, y: -0.38 } },
+      ],
+    }
+    const rec = recommendShot(layout)
+    expect(rec.kind).toBe('direct-pot')
+    expect(rec.targetBallId).toBe(9)
+    expect(rec.targetPocketId).toBe('bottom-right')
+    expect(rec.strike!.power).toBeLessThanOrEqual(6)
+    expect(Math.abs(rec.strike!.tipsRight)).toBe(0)
+    verifyRecommendationByResimulation(layout, rec)
+  })
+
+  it('7. One-rail vs five-rail choice: always chooses simpler 0-or-1-rail route over hard multi-rail draw', () => {
+    // 1-ball potted into top-right; 2-ball sits down table on the right/bottom side where gentle 1-rail follow
+    // leaves a simple shot on the 2-ball — must NOT choose a wild multi-rail hard draw!
+    const layout: Layout = {
+      balls: [
+        { id: 'cue', position: { x: 0.0, y: 0.25 } },
+        { id: 1, position: { x: 0.8, y: 0.42 } },
+        { id: 2, position: { x: 0.55, y: -0.25 } },
+      ],
+    }
+    const rec = recommendShot(layout)
+    expect(rec.kind).toBe('direct-pot')
+    expect(rec.targetBallId).toBe(1)
+    expect(rec.simulation!.cueBallRailContacts).toBeLessThanOrEqual(2)
+    expect(rec.strike!.power).toBeLessThanOrEqual(6)
+    verifyRecommendationByResimulation(layout, rec)
+  })
+})
