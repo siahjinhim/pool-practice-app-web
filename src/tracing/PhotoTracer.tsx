@@ -150,17 +150,15 @@ export const PhotoTracer: React.FC<PhotoTracerProps> = ({ onApplyLayout, onCance
       setCorners((prev) => [...prev, pt])
       return
     }
-    setTappedBalls((prev) => {
-      const next = prev.filter((b) => b.id !== activeBallId)
-      next.push({ id: activeBallId, imagePoint: pt })
-      // Auto-advance activeBallId to the next unplaced ball for fast tracing
-      const placedSet = new Set(next.map((b) => b.id))
-      const nextFree = ALL_BALL_IDS.find((id) => !placedSet.has(id))
-      if (nextFree !== undefined) {
-        setActiveBallId(nextFree)
-      }
-      return next
-    })
+    const next = tappedBalls.filter((b) => b.id !== activeBallId)
+    next.push({ id: activeBallId, imagePoint: pt })
+    setTappedBalls(next)
+
+    const placedSet = new Set(next.map((b) => b.id))
+    const nextFree = ALL_BALL_IDS.find((id) => !placedSet.has(id))
+    if (nextFree !== undefined) {
+      setActiveBallId(nextFree)
+    }
   }
 
   const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {

@@ -44,6 +44,7 @@ describe('Drill Planner storage, starter drills, and import/export', () => {
     expect(seeded).toHaveLength(10)
 
     const custom = createEmptyDrill()
+    expect(custom.name).toBe('')
     custom.name = 'Custom Bank-Free Cut'
     custom.difficulty = 'intermediate'
     custom.tags = ['cut', 'practice']

@@ -671,12 +671,14 @@ body {
 .pill-goal {
   background: rgba(56, 189, 248, 0.18);
   color: #7dd3fc;
+  text-transform: none;
 }
 
 .pill-tag,
 .pill-vis {
   background: rgba(255, 255, 255, 0.08);
   color: var(--text-muted);
+  text-transform: none;
 }
 
 .drill-detail-stack {
@@ -1065,6 +1067,10 @@ body {
 
 /* Responsive Phone & Tablet Layout */
 @media (max-width: 960px) {
+  .app-header {
+    position: static;
+  }
+
   .shot-helper-layout,
   .drill-planner-layout,
   .editor-grid,

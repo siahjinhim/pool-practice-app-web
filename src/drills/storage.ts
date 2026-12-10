@@ -197,28 +197,31 @@ export async function deleteLocalDrill(drillId: string): Promise<void> {
 
 export function createEmptyDrill(initialLayout?: Drill['layout']): Drill {
   const now = new Date().toISOString()
-  return normalizeDrill({
-    id: makeId('drill'),
-    name: '',
-    instructions: '',
-    difficulty: 'beginner',
-    tags: [],
-    visibility: 'private', // New drills always start as private (Section 6)
-    layout: initialLayout ?? {
-      balls: [
-        { id: 'cue', position: { x: -0.35, y: 0 } },
-        { id: 1, position: { x: 0.45, y: 0.2 } },
-      ],
-    },
-    paths: [],
-    targetZones: [],
-    notes: [],
-    strike: null,
-    goal: { targetSuccesses: 7, outOfTries: 10 },
-    referenceImages: [],
-    createdAt: now,
-    updatedAt: now,
-  })
+  return {
+    ...normalizeDrill({
+      id: makeId('drill'),
+      name: '',
+      instructions: '',
+      difficulty: 'beginner',
+      tags: [],
+      visibility: 'private', // New drills always start as private (Section 6)
+      layout: initialLayout ?? {
+        balls: [
+          { id: 'cue', position: { x: -0.35, y: 0 } },
+          { id: 1, position: { x: 0.45, y: 0.2 } },
+        ],
+      },
+      paths: [],
+      targetZones: [],
+      notes: [],
+      strike: null,
+      goal: { targetSuccesses: 7, outOfTries: 10 },
+      referenceImages: [],
+      createdAt: now,
+      updatedAt: now,
+    }),
+    name: '', // Keep empty so the editor shows "New Drill" and placeholder text
+  }
 }
 
 export function duplicateDrillRecord(source: Drill): Drill {

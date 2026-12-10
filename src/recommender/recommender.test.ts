@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { BALL_DIAMETER, MAX_BALL_Y, type Layout } from '../table'
+import { BALL_DIAMETER, MAX_BALL_X, MAX_BALL_Y, type Layout } from '../table'
 import { simulate } from '../physics'
 import { isCleanDirectPot } from './directPot'
 import { recommendShot } from './recommender'
@@ -205,5 +205,47 @@ describe('Section 4.5 Shot Recommender Tests', () => {
     expect(rec.targetBallId).toBe(1)
     expect(rec.targetPocketId).toBe('top-right')
     verifyRecommendationByResimulation(layout, rec)
+  })
+
+  it('10. Edge case: cue ball frozen to object ball and object ball near pocket jaw', () => {
+    // Object ball hanging right at top-right pocket mouth
+    const nearPocket: Layout = {
+      balls: [
+        { id: 'cue', position: { x: 0.4, y: 0.2 } },
+        { id: 1, position: { x: MAX_BALL_X - 0.04, y: MAX_BALL_Y - 0.04 } },
+      ],
+    }
+    const recPocket = recommendShot(nearPocket)
+    expect(recPocket.kind).toBe('direct-pot')
+    verifyRecommendationByResimulation(nearPocket, recPocket)
+
+    // Cue ball frozen to 1-ball
+    const frozenLayout: Layout = {
+      balls: [
+        { id: 'cue', position: { x: 0.3, y: 0.15 } },
+        { id: 1, position: { x: 0.3 + BALL_DIAMETER * 0.8944, y: 0.15 + BALL_DIAMETER * 0.4472 } },
+      ],
+    }
+    const recFrozen = recommendShot(frozenLayout)
+    expect(recFrozen.kind).not.toBe('no-shot')
+    verifyRecommendationByResimulation(frozenLayout, recFrozen)
+  })
+
+  it('11. Edge case: completely boxed-in snooker returns honest no-shot or verified legal kick, never a fake path', () => {
+    // Cue ball completely caged in top-left corner by 6 tight balls
+    const caged: Layout = {
+      balls: [
+        { id: 'cue', position: { x: -1.16, y: 0.52 } },
+        { id: 1, position: { x: 0.9, y: -0.4 } },
+        { id: 2, position: { x: -1.08, y: 0.54 } },
+        { id: 3, position: { x: -1.08, y: 0.47 } },
+        { id: 4, position: { x: -1.12, y: 0.42 } },
+        { id: 5, position: { x: -1.19, y: 0.42 } },
+      ],
+    }
+    const rec = recommendShot(caged)
+    expect(rec.kind).toBe('no-shot')
+    expect(rec.simulation).toBeUndefined()
+    expect(rec.label.toLowerCase()).toContain('no valid kick')
   })
 })
