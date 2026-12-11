@@ -240,4 +240,77 @@ describe('On-device Photo Tracing CV (auto table corners + ball detection & colo
       expect(back.v).toBeCloseTo(src[i]!.v, 4)
     }
   })
+
+  it('4. Snaps inward past matching blue cushion cloth onto inner cushion noses and respects 9-Ball mode', () => {
+    // True inner playing-surface corners
+    const innerCorners: [ImagePoint, ImagePoint, ImagePoint, ImagePoint] = [
+      { u: 195, v: 65 },
+      { u: 445, v: 65 },
+      { u: 555, v: 350 },
+      { u: 85, v: 350 },
+    ]
+
+    const balls: SyntheticBall[] = [
+      { id: 'cue', pos: { x: -0.45, y: -0.35 }, rgb: [248, 247, 240] },
+      { id: 2, pos: { x: 0.15, y: 0.2 }, rgb: [20, 96, 178], stripe: true }, // Blue with lots of white badge -> must still be 2 in 9-Ball mode!
+      { id: 8, pos: { x: -0.15, y: 0.32 }, rgb: [18, 36, 48] }, // Glossy dark 8-ball reflecting blue cloth
+    ]
+
+    const width = 640
+    const height = 410
+    const img = renderSyntheticTablePhoto({
+      width,
+      height,
+      viewMode: 'end',
+      corners: innerCorners,
+      clothRgb: [56, 182, 240], // Bright studio tournament blue cloth (V ~ 0.94)
+      balls,
+    })
+
+    // Paint matching blue cushion tops outside the left, right, and far rails, with a dark shadow crease right on the inner cushion nose!
+    const dst = getCornerTargets('end')
+    const H = computeHomography(innerCorners, dst)!
+    for (let v = 0; v < height; v++) {
+      for (let u = 0; u < width; u++) {
+        const w = H[6] * u + H[7] * v + H[8]
+        if (Math.abs(w) < 1e-8) continue
+        const x = (H[0] * u + H[1] * v + H[2]) / w
+        const y = (H[3] * u + H[4] * v + H[5]) / w
+        const off = (v * width + u) * 4
+
+        const onBlueSideOrFarCushion =
+          ((Math.abs(y) > HALF_WIDTH && Math.abs(y) <= HALF_WIDTH + 0.075 && Math.abs(x) <= HALF_LENGTH + 0.06) ||
+            (x > HALF_LENGTH && x <= HALF_LENGTH + 0.075 && Math.abs(y) <= HALF_WIDTH + 0.075))
+        const onNoseShadow =
+          (Math.abs(Math.abs(y) - HALF_WIDTH) < 0.012 && x >= -HALF_LENGTH && x <= HALF_LENGTH) ||
+          (Math.abs(x - HALF_LENGTH) < 0.014 && Math.abs(y) <= HALF_WIDTH)
+
+        if (onNoseShadow) {
+          img.data[off] = 28
+          img.data[off + 1] = 98
+          img.data[off + 2] = 136
+        } else if (onBlueSideOrFarCushion) {
+          img.data[off] = 56
+          img.data[off + 1] = 184
+          img.data[off + 2] = 242
+        }
+      }
+    }
+
+    const table = detectTableCorners(img)
+    expect(table).not.toBeNull()
+    expect(table!.suggestedViewMode).toBe('end')
+
+    // Snapped corners should stay close to the TRUE inner playing-surface corners (not the outer blue cushions!)
+    for (let i = 0; i < 4; i++) {
+      const err = Math.hypot(
+        table!.corners[i]!.u - innerCorners[i]!.u,
+        table!.corners[i]!.v - innerCorners[i]!.v,
+      )
+      expect(err).toBeLessThan(14)
+    }
+
+    const detected = detectBallsInQuad(img, table!.corners, table!.suggestedViewMode, 0, false, '9ball')
+    expect(detected.map((d) => d.id)).toEqual(['cue', 2, 8])
+  })
 })

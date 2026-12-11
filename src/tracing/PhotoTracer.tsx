@@ -14,6 +14,7 @@ import {
   detectBallsInQuad,
   detectTableCorners,
   extractRgbaFromImageElement,
+  type PhotoGameMode,
 } from './detect'
 import {
   computeHomography,
@@ -54,6 +55,7 @@ export const PhotoTracer: React.FC<PhotoTracerProps> = ({
   const [imageUrl, setImageUrl] = useState<string | null>(null)
   const [imageDims, setImageDims] = useState<{ w: number; h: number } | null>(null)
   const [viewMode, setViewMode] = useState<PhotoViewMode>('side')
+  const [gameMode, setGameMode] = useState<PhotoGameMode>('9ball')
   const [quarterTurns, setQuarterTurns] = useState(0)
   const [mirrorX, setMirrorX] = useState(false)
 
@@ -203,7 +205,7 @@ export const PhotoTracer: React.FC<PhotoTracerProps> = ({
   const runAutoDetectAll = () => {
     const img = imgRef.current
     if (!img || !imageDims) return
-    const extracted = extractRgbaFromImageElement(img, 640)
+    const extracted = extractRgbaFromImageElement(img, 800)
     if (!extracted) {
       setDetectStatus({
         kind: 'warn',
@@ -233,7 +235,14 @@ export const PhotoTracer: React.FC<PhotoTracerProps> = ({
     setCorners(naturalCorners)
     setEditingBallId(null)
 
-    const detectedBalls = detectBallsInQuad(rgba, table.corners, table.suggestedViewMode, 0, false)
+    const detectedBalls = detectBallsInQuad(
+      rgba,
+      table.corners,
+      table.suggestedViewMode,
+      0,
+      false,
+      gameMode,
+    )
     const nextBalls: TappedBall[] = detectedBalls.map((b) => ({
       id: b.id,
       imagePoint: {
@@ -257,7 +266,7 @@ export const PhotoTracer: React.FC<PhotoTracerProps> = ({
   const runAutoDetectBallsOnly = () => {
     const img = imgRef.current
     if (!img || !imageDims || corners.length !== 4) return
-    const extracted = extractRgbaFromImageElement(img, 640)
+    const extracted = extractRgbaFromImageElement(img, 800)
     if (!extracted) return
 
     const { rgba, scaleToNatural } = extracted
@@ -272,6 +281,7 @@ export const PhotoTracer: React.FC<PhotoTracerProps> = ({
       viewMode,
       quarterTurns,
       mirrorX,
+      gameMode,
     )
     const nextBalls: TappedBall[] = detectedBalls.map((b) => ({
       id: b.id,
@@ -569,6 +579,24 @@ export const PhotoTracer: React.FC<PhotoTracerProps> = ({
               >
                 Detect balls in frame
               </button>
+              <div className="toolbar-group" role="group" aria-label="Game type for ball labels">
+                <button
+                  type="button"
+                  className={`btn btn-sm ${gameMode === '9ball' ? 'btn-primary' : 'btn-secondary'}`}
+                  onClick={() => setGameMode('9ball')}
+                  data-testid="tracer-game-9ball"
+                >
+                  9-Ball
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${gameMode === '10ball' ? 'btn-primary' : 'btn-secondary'}`}
+                  onClick={() => setGameMode('10ball')}
+                  data-testid="tracer-game-10ball"
+                >
+                  10-Ball
+                </button>
+              </div>
               <label className="btn btn-ghost btn-sm file-btn">
                 New photo
                 <input

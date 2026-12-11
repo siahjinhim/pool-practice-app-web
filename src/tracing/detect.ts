@@ -11,10 +11,16 @@ import {
   computeHomography,
   getCornerTargets,
   invertHomography,
+  mapImagePointToTable,
   projectTablePointToImage,
+  type HomographyMatrix,
   type ImagePoint,
   type PhotoViewMode,
 } from './homography'
+
+export type PhotoGameMode = '9ball' | '10ball'
+
+export const NINE_BALL_IDS: readonly BallId[] = ['cue', 1, 2, 3, 4, 5, 6, 7, 8, 9]
 
 export interface RgbaImage {
   width: number
@@ -138,13 +144,11 @@ function quadArea(p0: ImagePoint, p1: ImagePoint, p2: ImagePoint, p3: ImagePoint
 
 /**
  * Find the maximum-area inscribed quadrilateral on a convex polygon.
- * Iteratively refines 4 vertex indices on the hull until convergence (fast & exact for table quads).
  */
 function findMaxAreaQuad(hull: ImagePoint[]): [ImagePoint, ImagePoint, ImagePoint, ImagePoint] | null {
   const n = hull.length
   if (n < 4) return null
 
-  // Subsample hull if huge (> 120 vertices) to keep O(n^2) instantaneous
   const step = n > 120 ? Math.ceil(n / 120) : 1
   const pts: ImagePoint[] = []
   for (let i = 0; i < n; i += step) pts.push(hull[i]!)
@@ -154,7 +158,6 @@ function findMaxAreaQuad(hull: ImagePoint[]): [ImagePoint, ImagePoint, ImagePoin
   let bestArea = -1
   let bestQuad: [number, number, number, number] = [0, 1, 2, 3]
 
-  // For each diagonal (a, c), independently maximize triangle (a, b, c) and (a, d, c) in O(m) -> O(m^2) total!
   for (let a = 0; a < m - 2; a++) {
     let b = a + 1
     let d = (a + 3) % m
@@ -201,6 +204,17 @@ interface Line2D {
   c: number
 }
 
+function lineFromPoints(p1: ImagePoint, p2: ImagePoint): Line2D | null {
+  const dx = p2.u - p1.u
+  const dy = p2.v - p1.v
+  const len = Math.hypot(dx, dy)
+  if (len < 1e-6) return null
+  const a = -dy / len
+  const b = dx / len
+  const c = -(a * p1.u + b * p1.v)
+  return { a, b, c }
+}
+
 function fitLineTotalLeastSquares(pts: ImagePoint[]): Line2D | null {
   if (pts.length < 2) return null
   let mu = 0
@@ -223,9 +237,7 @@ function fitLineTotalLeastSquares(pts: ImagePoint[]): Line2D | null {
     svv += dv * dv
   }
 
-  // Smallest eigenvector of 2x2 covariance matrix gives the line normal
   const theta = 0.5 * Math.atan2(2 * suv, suu - svv)
-  // Direction vector is (cos theta, sin theta), normal is (-sin theta, cos theta)
   const a = -Math.sin(theta)
   const b = Math.cos(theta)
   const c = -(a * mu + b * mv)
@@ -252,12 +264,10 @@ export function orderCornersClockwise(
   const cx = (raw[0].u + raw[1].u + raw[2].u + raw[3].u) / 4
   const cy = (raw[0].v + raw[1].v + raw[2].v + raw[3].v) / 4
 
-  // Sort by screen angle clockwise: atan2(v - cy, u - cx) increases clockwise in screen coords (+v down)
   const sorted = [...raw].sort(
     (a, b) => Math.atan2(a.v - cy, a.u - cx) - Math.atan2(b.v - cy, b.u - cx),
   )
 
-  // Rotate array so index 0 is Top-Left (smallest u + v)
   let tlIdx = 0
   let bestSum = Number.POSITIVE_INFINITY
   for (let i = 0; i < 4; i++) {
@@ -278,7 +288,7 @@ export function orderCornersClockwise(
 
 /**
  * Refine initial 4 quad corners by fitting straight rail lines to the boundary pixels along each edge
- * (skipping pocket notches near corners) and intersecting adjacent rails.
+ * (skipping pocket notches near corners & side pockets) and intersecting adjacent rails.
  */
 function refineQuadByRailLines(
   boundaryPts: ImagePoint[],
@@ -301,8 +311,8 @@ function refineQuadByRailLines(
       const lenSq = dx * dx + dy * dy
       if (lenSq < 1e-4) continue
       const t = ((p.u - a.u) * dx + (p.v - a.v) * dy) / lenSq
-      // Skip outer 12% near corners where pocket cutouts curve inward
-      if (t < 0.12 || t > 0.88) continue
+      // Skip outer 13% near corners where pocket cutouts curve inward, plus mid-rail side pocket notch
+      if (t < 0.13 || t > 0.87 || (t > 0.44 && t < 0.56)) continue
       const projU = a.u + t * dx
       const projV = a.v + t * dy
       const d = Math.hypot(p.u - projU, p.v - projV)
@@ -320,10 +330,9 @@ function refineQuadByRailLines(
     if (pts.length < 8) return null
     const l0 = fitLineTotalLeastSquares(pts)
     if (!l0) return null
-    // Trim outliers (e.g. middle pocket notch!) by keeping inliers within 60th percentile distance
     const dists = pts.map((p) => linePointDist(l0, p))
     const sortedD = [...dists].sort((a, b) => a - b)
-    const cutoff = Math.max(2.0, sortedD[Math.floor(sortedD.length * 0.65)]! * 1.5)
+    const cutoff = Math.max(1.8, sortedD[Math.floor(sortedD.length * 0.55)]! * 1.45)
     const inliers = pts.filter((_, i) => dists[i]! <= cutoff)
     return inliers.length >= 6 ? fitLineTotalLeastSquares(inliers) : l0
   })
@@ -354,6 +363,223 @@ function refineQuadByRailLines(
   return orderCornersClockwise(refined as [ImagePoint, ImagePoint, ImagePoint, ImagePoint])
 }
 
+function sampleBilinear(
+  img: RgbaImage,
+  u: number,
+  v: number,
+): [number, number, number] {
+  const x0 = Math.max(0, Math.min(img.width - 1, Math.floor(u)))
+  const y0 = Math.max(0, Math.min(img.height - 1, Math.floor(v)))
+  const x1 = Math.min(img.width - 1, x0 + 1)
+  const y1 = Math.min(img.height - 1, y0 + 1)
+  const fx = Math.max(0, Math.min(1, u - x0))
+  const fy = Math.max(0, Math.min(1, v - y0))
+
+  const i00 = (y0 * img.width + x0) * 4
+  const i10 = (y0 * img.width + x1) * 4
+  const i01 = (y1 * img.width + x0) * 4
+  const i11 = (y1 * img.width + x1) * 4
+  const d = img.data
+
+  const w00 = (1 - fx) * (1 - fy)
+  const w10 = fx * (1 - fy)
+  const w01 = (1 - fx) * fy
+  const w11 = fx * fy
+
+  return [
+    d[i00]! * w00 + d[i10]! * w10 + d[i01]! * w01 + d[i11]! * w11,
+    d[i00 + 1]! * w00 + d[i10 + 1]! * w10 + d[i01 + 1]! * w01 + d[i11 + 1]! * w11,
+    d[i00 + 2]! * w00 + d[i10 + 2]! * w10 + d[i01 + 2]! * w01 + d[i11 + 2]! * w11,
+  ]
+}
+
+/**
+ * On real pool tables where the cushions are covered in the exact same cloth as the bed,
+ * the cloth mask extends onto the outer cushion tops. Scan perpendicular inward rays along each
+ * edge to detect the sharp continuous dark shadow crease along the inner cushion nose, and snap
+ * those rails inward onto the true playing surface.
+ *
+ * On flat synthetic images or tables with contrasting rails (no parallel inward crease), leaves
+ * the edge untouched.
+ */
+function snapEdgesToCushionNose(
+  img: RgbaImage,
+  quad: [ImagePoint, ImagePoint, ImagePoint, ImagePoint],
+  clothH: number,
+  clothV: number,
+  isColoredCloth: boolean,
+): [ImagePoint, ImagePoint, ImagePoint, ImagePoint] {
+  const qcx = (quad[0].u + quad[1].u + quad[2].u + quad[3].u) / 4
+  const qcy = (quad[0].v + quad[1].v + quad[2].v + quad[3].v) / 4
+
+  const edgeLines: (Line2D | null)[] = []
+
+  for (let e = 0; e < 4; e++) {
+    const a = quad[e]!
+    const b = quad[(e + 1) % 4]!
+    const oppA = quad[(e + 2) % 4]!
+    const oppB = quad[(e + 3) % 4]!
+
+    const baseLine = lineFromPoints(a, b)
+    if (!baseLine) {
+      edgeLines.push(null)
+      continue
+    }
+
+    const dx = b.u - a.u
+    const dy = b.v - a.v
+    const edgeLen = Math.hypot(dx, dy)
+    if (edgeLen < 20) {
+      edgeLines.push(baseLine)
+      continue
+    }
+
+    // Inward unit normal pointing toward quad center
+    let nx = -dy / edgeLen
+    let ny = dx / edgeLen
+    const midU = (a.u + b.u) * 0.5
+    const midV = (a.v + b.v) * 0.5
+    if (nx * (qcx - midU) + ny * (qcy - midV) < 0) {
+      nx = -nx
+      ny = -ny
+    }
+
+    const oppMidU = (oppA.u + oppB.u) * 0.5
+    const oppMidV = (oppA.v + oppB.v) * 0.5
+    const spanAcross = Math.abs((oppMidU - midU) * nx + (oppMidV - midV) * ny)
+    const maxScan = Math.max(8, Math.min(48, Math.round(spanAcross * 0.095)))
+
+    const creasePts: ImagePoint[] = []
+    const rayCount = 34
+    let testedRays = 0
+
+    for (let rIdx = 0; rIdx < rayCount; rIdx++) {
+      const t = 0.14 + (rIdx / (rayCount - 1)) * 0.72
+      // Skip side pocket opening near the middle of the rail
+      if (t > 0.43 && t < 0.57) continue
+      testedRays++
+
+      const startU = a.u + dx * t
+      const startV = a.v + dy * t
+
+      const vs: number[] = []
+      const isClothLike: boolean[] = []
+      for (let d = 0; d <= maxScan; d++) {
+        const pu = startU + nx * d
+        const pv = startV + ny * d
+        if (pu < 0 || pu >= img.width - 1 || pv < 0 || pv >= img.height - 1) {
+          vs.push(0)
+          isClothLike.push(false)
+          continue
+        }
+        const [rr, gg, bb] = sampleBilinear(img, pu, pv)
+        const hsv = rgbToHsv(rr, gg, bb)
+        vs.push(hsv.v)
+        const okCloth = isColoredCloth
+          ? hsv.s >= 0.25 && hueDist(hsv.h, clothH) <= 28
+          : hsv.s <= 0.25
+        isClothLike.push(okCloth)
+      }
+
+      // Cushion nose crease sits strictly inside the outer blue rail (d >= 3) and before bed cloth recovers
+      let minD = -1
+      let minV = 2
+      for (let d = 3; d <= maxScan - 5; d++) {
+        if (!isClothLike[d]) continue
+        if (vs[d]! < minV) {
+          minV = vs[d]!
+          minD = d
+        }
+      }
+      if (minD < 0) continue
+
+      // Measure bright outer cushion top before the crease and bright playing bed after the crease
+      let outerMaxV = 0
+      for (let d = 0; d < minD; d++) {
+        if (isClothLike[d] && vs[d]! > outerMaxV) outerMaxV = vs[d]!
+      }
+      const innerVals: number[] = []
+      for (let d = minD + 2; d <= Math.min(maxScan, minD + 9); d++) {
+        if (isClothLike[d]) innerVals.push(vs[d]!)
+      }
+      if (innerVals.length < 3) continue
+      const innerV = median(innerVals)
+
+      const dropFromOuter = outerMaxV - minV
+      const riseToInner = innerV - minV
+      // Cushion nose bevel also deepens cloth saturation right in the shadow crease
+      const [minR, minG, minB] = sampleBilinear(img, startU + nx * minD, startV + ny * minD)
+      const minS = rgbToHsv(minR, minG, minB).s
+      const [outR, outG, outB] = sampleBilinear(
+        img,
+        startU + nx * Math.max(1, minD - 6),
+        startV + ny * Math.max(1, minD - 6),
+      )
+      const outS = rgbToHsv(outR, outG, outB).s
+      const satBoost = Math.max(0, minS - outS)
+      const creaseStrength = dropFromOuter + 0.5 * riseToInner + 0.45 * satBoost
+
+      if (
+        dropFromOuter >= 0.06 &&
+        riseToInner >= 0.035 &&
+        creaseStrength >= 0.12 &&
+        innerV >= clothV * 0.74 &&
+        outerMaxV >= clothV * 0.72
+      ) {
+        // Snap right to the inner lip where the dark shadow meets the bright playing bed
+        creasePts.push({
+          u: startU + nx * (minD + 0.75),
+          v: startV + ny * (minD + 0.75),
+        })
+      }
+    }
+
+    if (creasePts.length >= Math.max(8, Math.ceil(testedRays * 0.42))) {
+      const l0 = fitLineTotalLeastSquares(creasePts)
+      if (l0) {
+        const dists = creasePts.map((p) => linePointDist(l0, p))
+        const sortedD = [...dists].sort((x, y) => x - y)
+        const medErr = sortedD[Math.floor(sortedD.length * 0.5)]!
+        if (medErr <= 3.0) {
+          const cutoff = Math.max(2.0, medErr * 2.0)
+          const inliers = creasePts.filter((_, i) => dists[i]! <= cutoff)
+          const fitted = inliers.length >= 6 ? fitLineTotalLeastSquares(inliers) : l0
+          if (fitted) {
+            // Confirm fitted line is nearly parallel to the outer rail (within ~10 deg)
+            const dot = Math.abs(fitted.a * baseLine.a + fitted.b * baseLine.b)
+            if (dot >= 0.98) {
+              edgeLines.push(fitted)
+              continue
+            }
+          }
+        }
+      }
+    }
+
+    edgeLines.push(baseLine)
+  }
+
+  const snapped: ImagePoint[] = [...quad]
+  for (let i = 0; i < 4; i++) {
+    const prevLine = edgeLines[(i + 3) % 4]
+    const nextLine = edgeLines[i]
+    if (!prevLine || !nextLine) continue
+    const inter = intersectLines(prevLine, nextLine)
+    if (!inter) continue
+    if (
+      inter.u >= 0 &&
+      inter.u <= img.width - 1 &&
+      inter.v >= 0 &&
+      inter.v <= img.height - 1 &&
+      distPt(inter, quad[i]!) <= Math.hypot(img.width, img.height) * 0.09
+    ) {
+      snapped[i] = inter
+    }
+  }
+
+  return orderCornersClockwise(snapped as [ImagePoint, ImagePoint, ImagePoint, ImagePoint])
+}
+
 /**
  * Detect the 4 playing-surface corners of a pool table from an RGBA image.
  * Works across green, tournament blue, teal, red, or grey cloth.
@@ -369,7 +595,7 @@ export function detectTableCorners(img: RgbaImage): DetectedTableResult | null {
 
   const x0 = Math.floor(w * 0.2)
   const x1 = Math.floor(w * 0.8)
-  const y0 = Math.floor(h * 0.24)
+  const y0 = Math.floor(h * 0.22)
   const y1 = Math.floor(h * 0.82)
   const sampleStep = Math.max(1, Math.floor(Math.min(w, h) / 140))
 
@@ -377,12 +603,12 @@ export function detectTableCorners(img: RgbaImage): DetectedTableResult | null {
     for (let x = x0; x < x1; x += sampleStep) {
       const idx = (y * w + x) * 4
       const hsv = rgbToHsv(data[idx]!, data[idx + 1]!, data[idx + 2]!)
-      if (hsv.v < 0.1 || hsv.v > 0.92) continue
-      if (hsv.s >= 0.18) {
+      if (hsv.v < 0.1) continue
+      if (hsv.s >= 0.18 && hsv.v <= 0.995) {
         const bin = Math.floor(hsv.h / 10) % 36
         hueBins[bin]! += 1
         satPixels.push(hsv)
-      } else {
+      } else if (hsv.s < 0.18 && hsv.v <= 0.88) {
         neutralValues.push(hsv.v)
       }
     }
@@ -427,7 +653,7 @@ export function detectTableCorners(img: RgbaImage): DetectedTableResult | null {
     if (isColoredCloth) {
       if (
         hsv.v >= 0.08 &&
-        hsv.v <= 0.94 &&
+        hsv.v <= 0.995 &&
         hsv.s >= minClothS &&
         hueDist(hsv.h, clothH) <= 27
       ) {
@@ -488,7 +714,6 @@ export function detectTableCorners(img: RgbaImage): DetectedTableResult | null {
         }
       }
 
-      // Strongly prefer a large component occupying the central view
       const compScore = count + centralCount * 1.5
       if (compScore > bestScore) {
         bestScore = compScore
@@ -517,7 +742,6 @@ export function detectTableCorners(img: RgbaImage): DetectedTableResult | null {
       }
     }
   }
-  // Also include image-edge pixels belonging to the component
   for (let x = 0; x < w; x++) {
     if (labels[x] === bestLabel) boundary.push({ u: x, v: 0 })
     if (labels[(h - 1) * w + x] === bestLabel) boundary.push({ u: x, v: h - 1 })
@@ -532,7 +756,8 @@ export function detectTableCorners(img: RgbaImage): DetectedTableResult | null {
   if (!rawQuad) return null
 
   const orderedInitial = orderCornersClockwise(rawQuad)
-  const refined = refineQuadByRailLines(boundary, orderedInitial, w, h)
+  const railFitted = refineQuadByRailLines(boundary, orderedInitial, w, h)
+  const refined = snapEdgesToCushionNose(img, railFitted, clothH, clothV, isColoredCloth)
 
   // 5. Estimate side vs end view from quad proportions and perspective taper
   const topW = distPt(refined[0], refined[1])
@@ -543,7 +768,6 @@ export function detectTableCorners(img: RgbaImage): DetectedTableResult | null {
   const avgH = (leftH + rightH) / 2
   const taper = Math.max(topW, botW) / Math.max(1, Math.min(topW, botW))
 
-  // End-view photos show a strongly tapered trapezoid or a tall vertical span relative to top rail
   const isEndView = avgH > topW * 0.85 || (taper > 1.55 && avgH > avgW * 0.58)
   const suggestedViewMode: PhotoViewMode = isEndView ? 'end' : 'side'
 
@@ -554,124 +778,309 @@ export function detectTableCorners(img: RgbaImage): DetectedTableResult | null {
   }
 }
 
-const WARP_W = 600
-const WARP_H = 300
-/** Pool ball radius in the 600x300 warped bird's-eye table image (~6.75 px) */
-const WARP_BALL_R_PX = (BALL_RADIUS / (2 * HALF_LENGTH)) * WARP_W
-
-function sampleBilinear(
-  img: RgbaImage,
-  u: number,
-  v: number,
-): [number, number, number] {
-  const x0 = Math.max(0, Math.min(img.width - 1, Math.floor(u)))
-  const y0 = Math.max(0, Math.min(img.height - 1, Math.floor(v)))
-  const x1 = Math.min(img.width - 1, x0 + 1)
-  const y1 = Math.min(img.height - 1, y0 + 1)
-  const fx = Math.max(0, Math.min(1, u - x0))
-  const fy = Math.max(0, Math.min(1, v - y0))
-
-  const i00 = (y0 * img.width + x0) * 4
-  const i10 = (y0 * img.width + x1) * 4
-  const i01 = (y1 * img.width + x0) * 4
-  const i11 = (y1 * img.width + x1) * 4
-  const d = img.data
-
-  const w00 = (1 - fx) * (1 - fy)
-  const w10 = fx * (1 - fy)
-  const w01 = (1 - fx) * fy
-  const w11 = fx * fy
-
-  return [
-    d[i00]! * w00 + d[i10]! * w10 + d[i01]! * w01 + d[i11]! * w11,
-    d[i00 + 1]! * w00 + d[i10 + 1]! * w10 + d[i01 + 1]! * w01 + d[i11 + 1]! * w11,
-    d[i00 + 2]! * w00 + d[i10 + 2]! * w10 + d[i01 + 2]! * w01 + d[i11 + 2]! * w11,
-  ]
+/** Exact 1D squared Euclidean distance transform (Felzenszwalb & Huttenlocher) */
+function edt1d(
+  f: Float32Array,
+  n: number,
+  out: Float32Array,
+  v: Int32Array,
+  z: Float32Array,
+): void {
+  let k = 0
+  v[0] = 0
+  z[0] = -1e12
+  z[1] = 1e12
+  for (let q = 1; q < n; q++) {
+    let s = (f[q]! + q * q - (f[v[k]!]! + v[k]! * v[k]!)) / (2 * q - 2 * v[k]!)
+    while (k > 0 && s <= z[k]!) {
+      k--
+      s = (f[q]! + q * q - (f[v[k]!]! + v[k]! * v[k]!)) / (2 * q - 2 * v[k]!)
+    }
+    k++
+    v[k] = q
+    z[k] = s
+    z[k + 1] = 1e12
+  }
+  k = 0
+  for (let q = 0; q < n; q++) {
+    while (z[k + 1]! < q) k++
+    const dx = q - v[k]!
+    out[q] = dx * dx + f[v[k]!]!
+  }
 }
 
-interface RawBlob {
-  cx: number
-  cy: number
-  area: number
-  pixels: number[]
+/** Compute exact 2D Euclidean distance from each foreground pixel (fg=1) to nearest background pixel (fg=0) */
+function computeDistanceTransform(fg: Uint8Array, w: number, h: number): Float32Array {
+  const INF = 1e9
+  const sq = new Float32Array(w * h)
+  const maxDim = Math.max(w, h)
+  const fBuf = new Float32Array(maxDim)
+  const outBuf = new Float32Array(maxDim)
+  const vBuf = new Int32Array(maxDim)
+  const zBuf = new Float32Array(maxDim + 1)
+
+  // Pass 1: columns
+  for (let x = 0; x < w; x++) {
+    for (let y = 0; y < h; y++) {
+      fBuf[y] = fg[y * w + x] === 1 ? INF : 0
+    }
+    edt1d(fBuf, h, outBuf, vBuf, zBuf)
+    for (let y = 0; y < h; y++) {
+      sq[y * w + x] = outBuf[y]!
+    }
+  }
+
+  // Pass 2: rows
+  for (let y = 0; y < h; y++) {
+    const rowOff = y * w
+    for (let x = 0; x < w; x++) {
+      fBuf[x] = sq[rowOff + x]!
+    }
+    edt1d(fBuf, w, outBuf, vBuf, zBuf)
+    for (let x = 0; x < w; x++) {
+      sq[rowOff + x] = Math.sqrt(Math.max(0, outBuf[x]!))
+    }
+  }
+
+  return sq
+}
+
+/** Compute expected apparent 3D sphere radius and flat-disc minor radius in image pixels at (u, v) */
+function getLocalBallRadii(
+  H: HomographyMatrix,
+  HInv: HomographyMatrix,
+  u: number,
+  v: number,
+): { rSphere: number; rMinor: number; tablePt: Point } | null {
+  const tablePt = mapImagePointToTable(H, { u, v })
+  if (!tablePt) return null
+  const px1 = projectTablePointToImage(HInv, { x: tablePt.x + BALL_RADIUS, y: tablePt.y })
+  const px2 = projectTablePointToImage(HInv, { x: tablePt.x - BALL_RADIUS, y: tablePt.y })
+  const py1 = projectTablePointToImage(HInv, { x: tablePt.x, y: tablePt.y + BALL_RADIUS })
+  const py2 = projectTablePointToImage(HInv, { x: tablePt.x, y: tablePt.y - BALL_RADIUS })
+  if (!px1 || !px2 || !py1 || !py2) return null
+
+  const r1 = distPt(px1, px2) * 0.5
+  const r2 = distPt(py1, py2) * 0.5
+  const rSphere = Math.max(r1, r2)
+  const rMinor = Math.min(r1, r2)
+  if (!Number.isFinite(rSphere) || rSphere < 1.5) return null
+  return { rSphere, rMinor, tablePt }
+}
+
+/**
+ * Exact minimum-cost bipartite matching (Hungarian / Kuhn-Munkres algorithm) for rectangular cost matrix.
+ * Returns assigned column index for each row (or -1 if unmatched).
+ */
+function solveMinCostAssignment(costs: number[][]): number[] {
+  const nRows = costs.length
+  if (nRows === 0) return []
+  const nCols = costs[0]!.length
+  if (nCols === 0) return Array(nRows).fill(-1)
+
+  const n = Math.max(nRows, nCols)
+  const BIG = 1e6
+
+  // 1-indexed square matrix
+  const a: number[][] = Array.from({ length: n + 1 }, (_, i) =>
+    Array.from({ length: n + 1 }, (_, j) => {
+      if (i === 0 || j === 0) return 0
+      if (i <= nRows && j <= nCols) return costs[i - 1]![j - 1]!
+      return BIG
+    }),
+  )
+
+  const u = new Float64Array(n + 1)
+  const v = new Float64Array(n + 1)
+  const p = new Int32Array(n + 1)
+  const way = new Int32Array(n + 1)
+
+  for (let i = 1; i <= n; i++) {
+    p[0] = i
+    let j0 = 0
+    const minv = new Float64Array(n + 1).fill(Infinity)
+    const used = new Uint8Array(n + 1)
+    do {
+      used[j0] = 1
+      const i0 = p[j0]!
+      let delta = Infinity
+      let j1 = 0
+      for (let j = 1; j <= n; j++) {
+        if (!used[j]) {
+          const cur = a[i0]![j]! - u[i0]! - v[j]!
+          if (cur < minv[j]!) {
+            minv[j] = cur
+            way[j] = j0
+          }
+          if (minv[j]! < delta) {
+            delta = minv[j]!
+            j1 = j
+          }
+        }
+      }
+      for (let j = 0; j <= n; j++) {
+        if (used[j]) {
+          u[p[j]!]! += delta
+          v[j]! -= delta
+        } else {
+          minv[j]! -= delta
+        }
+      }
+      j0 = j1
+    } while (p[j0]! !== 0)
+    do {
+      const j1 = way[j0]!
+      p[j0] = p[j1]!
+      j0 = j1
+    } while (j0 !== 0)
+  }
+
+  const result = Array<number>(nRows).fill(-1)
+  for (let j = 1; j <= n; j++) {
+    const r = p[j]!
+    if (r >= 1 && r <= nRows && j <= nCols) {
+      result[r - 1] = j - 1
+    }
+  }
+  return result
+}
+
+interface BallFeatures {
+  whiteFrac: number
+  /** Wider cream/white cap fraction across full ball radius (separates stripes from solids) */
+  stripeWhiteFrac: number
+  darkFrac: number
+  coloredFrac: number
+  ballH: number
+  ballS: number
+  ballV: number
+  /** Median V across ALL non-white pixels (dark + colored) so black 8-balls aren't skewed by blue rim bleed */
+  nonWhiteV: number
+  meanV: number
 }
 
 /**
  * Score how well a detected ball's color features match each 9-ball / 10-ball BallId (lower = better).
  */
-function colorMatchCost(
-  ballId: BallId,
-  whiteFrac: number,
-  darkFrac: number,
-  coloredFrac: number,
-  ballH: number,
-  ballS: number,
-  ballV: number,
-): number {
+function colorMatchCost(ballId: BallId, f: BallFeatures): number {
+  const { whiteFrac, stripeWhiteFrac, darkFrac, coloredFrac, ballH, ballS, ballV, nonWhiteV, meanV } = f
+
   if (ballId === 'cue') {
     if (whiteFrac >= 0.45 && coloredFrac < 0.28 && darkFrac < 0.15) {
       return (1 - whiteFrac) * 18 + coloredFrac * 45
     }
-    return 120 + (1 - whiteFrac) * 80 + coloredFrac * 100
+    return 140 + (1 - whiteFrac) * 90 + coloredFrac * 100
   }
 
   if (ballId === 8) {
-    if (darkFrac >= 0.35 && whiteFrac < 0.35) {
-      return (1 - darkFrac) * 25 + ballV * 40
+    // Glossy black 8-ball under bright TV lights reflects cloth tint with dark non-white body (nonWhiteV <= 0.35)
+    if (darkFrac >= 0.2 || nonWhiteV <= 0.35) {
+      return (1 - darkFrac) * 20 + Math.max(0, nonWhiteV - 0.12) * 85 + (nonWhiteV > 0.42 ? 60 : 0)
     }
-    return 115 + (1 - darkFrac) * 90
+    return 125 + nonWhiteV * 110
   }
 
   // Colored balls (solids 1-7 & stripes 9-10)
   if (coloredFrac < 0.12) {
-    return 140
+    return 150
   }
 
   const stripePenalty = (expectsStripe: boolean) => {
     if (expectsStripe) {
-      // Stripes (9, 10) usually show 22%..65% white plus colored band
-      if (whiteFrac >= 0.22) return Math.abs(whiteFrac - 0.42) * 18
-      return 32 + (0.22 - whiteFrac) * 90
+      // Stripes (9, 10) carry white caps near the outer rim or face
+      if (stripeWhiteFrac >= 0.14) return Math.abs(stripeWhiteFrac - 0.36) * 20
+      return 16 + (0.14 - stripeWhiteFrac) * 110
     }
-    // Solids (1..7) have less white (just specular highlight + tiny number circle)
-    if (whiteFrac <= 0.26) return whiteFrac * 12
-    return 24 + (whiteFrac - 0.26) * 85
+    // Solids (1..7) have less white (number badge + specular dot)
+    if (stripeWhiteFrac <= 0.24) return stripeWhiteFrac * 18
+    return 20 + (stripeWhiteFrac - 0.24) * 85
   }
 
   switch (ballId) {
     case 1: // Yellow solid
-      return hueDist(ballH, 52) * 1.3 + stripePenalty(false) + (ballV < 0.45 ? 30 : 0)
-    case 9: // Yellow stripe
-      return hueDist(ballH, 52) * 1.3 + stripePenalty(true) + (ballV < 0.45 ? 30 : 0)
-    case 2: // Blue solid
-      return hueDist(ballH, 224) * 1.2 + stripePenalty(false)
-    case 10: // Blue stripe
-      return hueDist(ballH, 224) * 1.2 + stripePenalty(true)
-    case 3: // Bright red solid
       return (
-        hueDist(ballH, 2) * 1.35 +
+        hueDist(ballH, 48) * 1.4 +
         stripePenalty(false) +
-        (ballV < 0.42 ? 25 : 0) +
-        (ballS < 0.4 ? 18 : 0)
+        (ballV < 0.55 ? 35 : 0) +
+        (ballS < 0.45 ? 25 : 0)
       )
-    case 4: // Purple / pink solid
-      return hueDist(ballH, 285) * 1.15 + stripePenalty(false)
-    case 5: // Orange solid
-      return hueDist(ballH, 25) * 1.35 + stripePenalty(false) + (ballV < 0.42 ? 22 : 0)
-    case 6: // Dark green solid
-      return hueDist(ballH, 138) * 1.25 + stripePenalty(false)
-    case 7: // Maroon / brown solid
+    case 9: // Yellow stripe
       return (
-        hueDist(ballH, 10) * 1.25 +
+        hueDist(ballH, 48) * 1.4 +
+        stripePenalty(true) +
+        (ballV < 0.55 ? 35 : 0) +
+        (ballS < 0.45 ? 25 : 0)
+      )
+    case 2: // Blue solid (deep royal/cobalt blue; high saturation, clearly brighter than black 8-ball)
+      return (
+        hueDist(ballH, 214) * 1.2 +
         stripePenalty(false) +
-        Math.abs(ballV - 0.36) * 45
+        (ballS < 0.55 ? (0.55 - ballS) * 95 : 0) +
+        (nonWhiteV < 0.4 ? (0.4 - nonWhiteV) * 220 : 0)
+      )
+    case 10: // Blue stripe
+      return (
+        hueDist(ballH, 214) * 1.2 +
+        stripePenalty(true) +
+        (ballS < 0.5 ? (0.5 - ballS) * 80 : 0) +
+        (meanV < 0.34 ? 45 : 0)
+      )
+    case 3: // Bright red / crimson solid (often 340..5 deg under cool TV lights)
+      return (
+        hueDist(ballH, 353) * 1.35 +
+        stripePenalty(false) +
+        (ballV < 0.55 ? (0.55 - ballV) * 80 : 0) +
+        (ballS < 0.45 ? 25 : 0)
+      )
+    case 4: {
+      // Purple / violet / pink solid (can lean 235..265 deg with lower saturation under blue cloth bounce)
+      const hCost =
+        ballH >= 230 && ballH <= 310
+          ? Math.min(hueDist(ballH, 275), hueDist(ballH, 245) + (ballS > 0.65 ? 28 : 0))
+          : hueDist(ballH, 275)
+      return hCost * 1.15 + stripePenalty(false) + (meanV < 0.32 ? 40 : 0)
+    }
+    case 5: // Bright orange solid (8..30 deg, high brightness & high saturation)
+      return (
+        hueDist(ballH, 16) * 1.35 +
+        stripePenalty(false) +
+        (ballV < 0.68 ? (0.68 - ballV) * 110 : 0) +
+        (ballS < 0.58 ? (0.58 - ballS) * 90 : 0)
+      )
+    case 6: {
+      // Dark green solid (130..180 deg, noticeably darker green/teal than bright cloth)
+      const hCost = ballH >= 120 && ballH <= 183 ? hueDist(ballH, 152) * 0.85 : hueDist(ballH, 148) * 1.3
+      return hCost + stripePenalty(false) + (ballV > 0.72 ? 25 : 0) + (meanV < 0.24 ? 30 : 0)
+    }
+    case 7: // Maroon / brown solid (warm 8..28 deg, noticeably darker & less saturated than orange 5 / red 3)
+      return (
+        hueDist(ballH, 17) * 1.15 +
+        stripePenalty(false) +
+        Math.abs(ballV - 0.46) * 75 +
+        (ballV > 0.72 ? 38 : 0) +
+        (ballS > 0.72 ? (ballS - 0.72) * 70 : 0)
       )
   }
 }
 
+interface ImageCandidateBall {
+  /** Visual center of the sphere in image pixels */
+  cu: number
+  cv: number
+  /** Local expected apparent sphere radius in image px */
+  rSphere: number
+  /** Local foreshortened flat-disc minor radius in image px */
+  rMinor: number
+  /** Vertical pixel height of the ball's core blob */
+  blobHeight: number
+  /** Strength score (used if more than maxBalls candidates exist) */
+  score: number
+}
+
 /**
- * Warp the table surface inside `corners` to a flat top-down 600x300 bird's-eye view,
- * detect every pool ball on the cloth, and classify their 9-ball / 10-ball numbers by color.
+ * Detect every pool ball directly in ORIGINAL IMAGE SPACE inside `corners` (so 3D balls stay round
+ * even at low end-view angles), correct for 3D ball height onto the cloth contact point, and
+ * classify 9-ball / 10-ball numbers using exact minimum-cost bipartite matching.
  */
 export function detectBallsInQuad(
   img: RgbaImage,
@@ -679,6 +1088,7 @@ export function detectBallsInQuad(
   viewMode: PhotoViewMode,
   quarterTurns = 0,
   mirrorX = false,
+  gameMode: PhotoGameMode = '10ball',
 ): DetectedBall[] {
   const dst = getCornerTargets(viewMode, quarterTurns, mirrorX)
   const H = computeHomography(corners, dst)
@@ -686,117 +1096,191 @@ export function detectBallsInQuad(
   const HInv = invertHomography(H)
   if (!HInv) return []
 
-  // 1. Warp playing surface into flat 600x300 top-down RGB image
-  const warpRgb = new Uint8ClampedArray(WARP_W * WARP_H * 3)
-  for (let py = 0; py < WARP_H; py++) {
-    // py = 0 -> +HALF_WIDTH (top rail), py = WARP_H - 1 -> -HALF_WIDTH (bottom rail)
-    const tableY = HALF_WIDTH - ((py + 0.5) / WARP_H) * (2 * HALF_WIDTH)
-    for (let px = 0; px < WARP_W; px++) {
-      const tableX = -HALF_LENGTH + ((px + 0.5) / WARP_W) * (2 * HALF_LENGTH)
-      const uv = projectTablePointToImage(HInv, { x: tableX, y: tableY })
-      const off = (py * WARP_W + px) * 3
-      if (!uv) continue
-      const [r, g, b] = sampleBilinear(img, uv.u, uv.v)
-      warpRgb[off] = r
-      warpRgb[off + 1] = g
-      warpRgb[off + 2] = b
-    }
-  }
+  const { width: imgW, height: imgH, data } = img
 
-  // 2. Measure exact cloth RGB & HSV inside the warped playing surface (excluding rails/pockets)
-  const rSamples: number[] = []
-  const gSamples: number[] = []
-  const bSamples: number[] = []
-  for (let py = 18; py < WARP_H - 18; py += 4) {
-    for (let px = 18; px < WARP_W - 18; px += 4) {
-      const off = (py * WARP_W + px) * 3
-      rSamples.push(warpRgb[off]!)
-      gSamples.push(warpRgb[off + 1]!)
-      bSamples.push(warpRgb[off + 2]!)
+  // Compute tight image ROI around the 4 corners (with small padding for balls near far rail)
+  let minU = imgW - 1
+  let maxU = 0
+  let minV = imgH - 1
+  let maxV = 0
+  for (const c of corners) {
+    if (c.u < minU) minU = c.u
+    if (c.u > maxU) maxU = c.u
+    if (c.v < minV) minV = c.v
+    if (c.v > maxV) maxV = c.v
+  }
+  const pad = 12
+  const roiX0 = Math.max(0, Math.floor(minU) - pad)
+  const roiY0 = Math.max(0, Math.floor(minV) - pad)
+  const roiX1 = Math.min(imgW - 1, Math.ceil(maxU) + pad)
+  const roiY1 = Math.min(imgH - 1, Math.ceil(maxV) + pad)
+  const roiW = roiX1 - roiX0 + 1
+  const roiH = roiY1 - roiY0 + 1
+  if (roiW < 16 || roiH < 16) return []
+
+  // 1. Sample global + 4x4 local grid cloth colors strictly inside the playing surface
+  const GRID = 4
+  const cellR: number[][] = Array.from({ length: GRID * GRID }, () => [])
+  const cellG: number[][] = Array.from({ length: GRID * GRID }, () => [])
+  const cellB: number[][] = Array.from({ length: GRID * GRID }, () => [])
+  const globalR: number[] = []
+  const globalG: number[] = []
+  const globalB: number[] = []
+
+  const sampleStep = Math.max(1, Math.floor(Math.min(roiW, roiH) / 140))
+  for (let v = roiY0; v <= roiY1; v += sampleStep) {
+    for (let u = roiX0; u <= roiX1; u += sampleStep) {
+      const pt = mapImagePointToTable(H, { u, v })
+      if (!pt) continue
+      if (Math.abs(pt.x) > HALF_LENGTH - 0.08 || Math.abs(pt.y) > HALF_WIDTH - 0.08) continue
+
+      const off = (v * imgW + u) * 4
+      const r = data[off]!
+      const g = data[off + 1]!
+      const b = data[off + 2]!
+      globalR.push(r)
+      globalG.push(g)
+      globalB.push(b)
+
+      const gx = Math.max(0, Math.min(GRID - 1, Math.floor(((pt.x + HALF_LENGTH) / (2 * HALF_LENGTH)) * GRID)))
+      const gy = Math.max(0, Math.min(GRID - 1, Math.floor(((pt.y + HALF_WIDTH) / (2 * HALF_WIDTH)) * GRID)))
+      const ci = gy * GRID + gx
+      cellR[ci]!.push(r)
+      cellG[ci]!.push(g)
+      cellB[ci]!.push(b)
     }
   }
-  const clothR = median(rSamples)
-  const clothG = median(gSamples)
-  const clothB = median(bSamples)
+  if (globalR.length < 20) return []
+
+  const clothR = median(globalR)
+  const clothG = median(globalG)
+  const clothB = median(globalB)
   const clothHsv = rgbToHsv(clothR, clothG, clothB)
 
-  // Estimate cloth color spread (MAD) so lighting noise doesn't create false balls
+  const cellMed = Array.from({ length: GRID * GRID }, (_, ci) => {
+    if (cellR[ci]!.length >= 10) {
+      const r = median(cellR[ci]!)
+      const g = median(cellG[ci]!)
+      const b = median(cellB[ci]!)
+      return { r, g, b, hsv: rgbToHsv(r, g, b) }
+    }
+    return { r: clothR, g: clothG, b: clothB, hsv: clothHsv }
+  })
+
   const devSamples: number[] = []
-  for (let i = 0; i < rSamples.length; i++) {
-    const d = Math.hypot(
-      rSamples[i]! - clothR,
-      gSamples[i]! - clothG,
-      bSamples[i]! - clothB,
-    )
-    devSamples.push(d)
+  for (let i = 0; i < globalR.length; i++) {
+    devSamples.push(Math.hypot(globalR[i]! - clothR, globalG[i]! - clothG, globalB[i]! - clothB))
   }
   const clothSpread = median(devSamples)
-  const rgbThresh = Math.max(44, Math.min(92, clothSpread * 3.2 + 24))
+  const rgbThresh = Math.max(40, Math.min(72, clothSpread * 3.0 + 24))
 
-  // Precompute warped pocket centers to mask out black pocket holes
-  const pocketZones = POCKETS.map((p) => ({
-    px: ((p.center.x + HALF_LENGTH) / (2 * HALF_LENGTH)) * WARP_W,
-    py: ((HALF_WIDTH - p.center.y) / (2 * HALF_WIDTH)) * WARP_H,
-    rSq: Math.pow(p.isCorner ? 22 : 18, 2),
-  }))
+  // 2. Build clean foreground mask directly in original image space inside the playing surface
+  const fg = new Uint8Array(roiW * roiH)
+  for (let ry = 0; ry < roiH; ry++) {
+    const v = roiY0 + ry
+    for (let rx = 0; rx < roiW; rx++) {
+      const u = roiX0 + rx
+      const pt = mapImagePointToTable(H, { u, v })
+      if (!pt) continue
 
-  // 3. Build foreground mask of non-cloth pixels (balls!)
-  const fg = new Uint8Array(WARP_W * WARP_H)
-  for (let py = 3; py < WARP_H - 3; py++) {
-    for (let px = 3; px < WARP_W - 3; px++) {
-      // Skip pocket mouths
+      // Stay strictly inside the inner cushion noses so rail shadows never merge with rail-frozen balls
+      if (Math.abs(pt.x) > HALF_LENGTH - 0.004 || Math.abs(pt.y) > HALF_WIDTH - 0.004) continue
+
+      // Mask out all 6 pocket mouths & dark pocket jaw overhangs cleanly
       let inPocket = false
-      for (const pz of pocketZones) {
-        const dx = px - pz.px
-        const dy = py - pz.py
-        if (dx * dx + dy * dy <= pz.rSq) {
+      for (const p of POCKETS) {
+        const pr = p.isCorner ? 0.092 : 0.068
+        if (Math.hypot(pt.x - p.center.x, pt.y - p.center.y) <= pr) {
           inPocket = true
           break
         }
       }
       if (inPocket) continue
 
-      const off = (py * WARP_W + px) * 3
-      const r = warpRgb[off]!
-      const g = warpRgb[off + 1]!
-      const b = warpRgb[off + 2]!
+      const gx = Math.max(0, Math.min(GRID - 1, Math.floor(((pt.x + HALF_LENGTH) / (2 * HALF_LENGTH)) * GRID)))
+      const gy = Math.max(0, Math.min(GRID - 1, Math.floor(((pt.y + HALF_WIDTH) / (2 * HALF_WIDTH)) * GRID)))
+      const loc = cellMed[gy * GRID + gx]!
+
+      const off = (v * imgW + u) * 4
+      const r = data[off]!
+      const g = data[off + 1]!
+      const b = data[off + 2]!
       const hsv = rgbToHsv(r, g, b)
 
-      const dRgb = Math.hypot(r - clothR, g - clothG, b - clothB)
-      const dHue = hueDist(hsv.h, clothHsv.h)
-      const isClothShadow =
-        clothHsv.s >= 0.18 &&
-        hsv.s >= clothHsv.s * 0.48 &&
-        dHue <= 20 &&
-        hsv.v > 0.14 &&
-        hsv.v < clothHsv.v * 1.18
+      const dRgb = Math.hypot(r - loc.r, g - loc.g, b - loc.b)
+      const dHue = hueDist(hsv.h, loc.hsv.h)
 
-      if (isClothShadow) continue
+      // Reject gentle cloth shadows / lighting falloff, while keeping royal-blue 2-balls & black 8-balls!
+      // A genuine cloth shadow has the same hue (<= 11 deg) and stays relatively bright (>= 0.72 * clothV).
+      // Right along the cushion nose skirt (within 3.2 cm of a rail), cushion overhangs cast deeper same-hue shadows (>= 0.36 * clothV).
+      // Black 8-balls (V <= 0.32), white cue balls (low S), and colored balls (different hue) still stand out cleanly!
+      const nearCushionSkirt =
+        Math.abs(pt.x) > HALF_LENGTH - 0.032 || Math.abs(pt.y) > HALF_WIDTH - 0.032
+      const isCushionSkirtShadow =
+        nearCushionSkirt &&
+        loc.hsv.s >= 0.18 &&
+        hsv.s >= loc.hsv.s * 0.5 &&
+        dHue <= 15 &&
+        hsv.v >= loc.hsv.v * 0.36 &&
+        hsv.v <= loc.hsv.v * 1.15
+      const isGentleClothShadow =
+        loc.hsv.s >= 0.18 &&
+        hsv.s >= loc.hsv.s * 0.65 &&
+        dHue <= 11 &&
+        hsv.v >= loc.hsv.v * 0.72 &&
+        hsv.v <= loc.hsv.v * 1.15 &&
+        dRgb < 62
 
-      const isBrightWhite = hsv.v >= 0.72 && hsv.s <= 0.25 && clothHsv.v < 0.78
-      const isVeryDark = hsv.v <= 0.14 && clothHsv.v > 0.22
-      const isStrongHueDiff = clothHsv.s >= 0.18 && hsv.s >= 0.25 && dHue >= 28 && hsv.v >= 0.16
+      if (isCushionSkirtShadow || isGentleClothShadow) continue
+
+      // White cue ball / stripe caps (works even on very bright V=0.95 tournament blue cloth!)
+      const isBrightWhite =
+        hsv.v >= 0.68 && hsv.s <= 0.28 && (loc.hsv.s >= 0.28 || loc.hsv.v < 0.78)
+      // Black 8-ball (even reflecting blue cloth it drops below V=0.33)
+      const isVeryDark = hsv.v <= 0.32 && loc.hsv.v > 0.48
+      // Distinct non-cloth hue (yellow, orange, red, brown, purple, green)
+      const isStrongHueDiff =
+        loc.hsv.s >= 0.18 && hsv.s >= 0.22 && dHue >= 22 && hsv.v >= 0.16
 
       if (dRgb >= rgbThresh || isBrightWhite || isVeryDark || isStrongHueDiff) {
-        fg[py * WARP_W + px] = 1
+        fg[ry * roiW + rx] = 1
       }
     }
   }
 
-  // 4. Connected components -> candidate ball blobs
-  const labels = new Int32Array(WARP_W * WARP_H)
-  const queue = new Int32Array(WARP_W * WARP_H)
+  // Light 3x3 despeckle: drop isolated single-pixel noise specks (keep if >= 3 of 8 neighbors are foreground)
+  const cleanFg = new Uint8Array(roiW * roiH)
+  for (let ry = 1; ry < roiH - 1; ry++) {
+    const row = ry * roiW
+    for (let rx = 1; rx < roiW - 1; rx++) {
+      const idx = row + rx
+      if (fg[idx] !== 1) continue
+      const nbrs =
+        fg[idx - 1]! +
+        fg[idx + 1]! +
+        fg[idx - roiW]! +
+        fg[idx + roiW]! +
+        fg[idx - roiW - 1]! +
+        fg[idx - roiW + 1]! +
+        fg[idx + roiW - 1]! +
+        fg[idx + roiW + 1]!
+      if (nbrs >= 3) cleanFg[idx] = 1
+    }
+  }
+
+  // 3. Exact 2D Euclidean Distance Transform on the image-space foreground mask
+  const edt = computeDistanceTransform(cleanFg, roiW, roiH)
+
+  // 4. Connected components -> extract single balls & split genuine touching clusters via EDT peaks
+  const labels = new Int32Array(roiW * roiH)
+  const queue = new Int32Array(roiW * roiH)
   let nextLabel = 1
-  const rawBlobs: RawBlob[] = []
+  const candidates: ImageCandidateBall[] = []
 
-  const idealArea = Math.PI * WARP_BALL_R_PX * WARP_BALL_R_PX // ~143 px^2
-  const minArea = Math.round(idealArea * 0.22) // ~31 px^2
-  const maxArea = Math.round(idealArea * 6.5) // allows small touching clusters before split
-
-  for (let py = 3; py < WARP_H - 3; py++) {
-    for (let px = 3; px < WARP_W - 3; px++) {
-      const start = py * WARP_W + px
-      if (fg[start] !== 1 || labels[start] !== 0) continue
+  for (let ry = 1; ry < roiH - 1; ry++) {
+    for (let rx = 1; rx < roiW - 1; rx++) {
+      const start = ry * roiW + rx
+      if (cleanFg[start] !== 1 || labels[start] !== 0) continue
 
       const label = nextLabel++
       let qHead = 0
@@ -807,16 +1291,19 @@ export function detectBallsInQuad(
       const pixels: number[] = []
       let sumX = 0
       let sumY = 0
-      let minX = px
-      let maxX = px
-      let minY = py
-      let maxY = py
+      let minX = rx
+      let maxX = rx
+      let minY = ry
+      let maxY = ry
+      let maxDist = 0
+      let peakX = rx
+      let peakY = ry
 
       while (qHead < qTail) {
         const cur = queue[qHead++]!
         pixels.push(cur)
-        const cx = cur % WARP_W
-        const cy = (cur - cx) / WARP_W
+        const cx = cur % roiW
+        const cy = (cur - cx) / roiW
         sumX += cx
         sumY += cy
         if (cx < minX) minX = cx
@@ -824,159 +1311,271 @@ export function detectBallsInQuad(
         if (cy < minY) minY = cy
         if (cy > maxY) maxY = cy
 
-        if (cx > 0 && fg[cur - 1] === 1 && labels[cur - 1] === 0) {
+        const dVal = edt[cur]!
+        if (dVal > maxDist) {
+          maxDist = dVal
+          peakX = cx
+          peakY = cy
+        }
+
+        if (cx > 0 && cleanFg[cur - 1] === 1 && labels[cur - 1] === 0) {
           labels[cur - 1] = label
           queue[qTail++] = cur - 1
         }
-        if (cx + 1 < WARP_W && fg[cur + 1] === 1 && labels[cur + 1] === 0) {
+        if (cx + 1 < roiW && cleanFg[cur + 1] === 1 && labels[cur + 1] === 0) {
           labels[cur + 1] = label
           queue[qTail++] = cur + 1
         }
-        if (cy > 0 && fg[cur - WARP_W] === 1 && labels[cur - WARP_W] === 0) {
-          labels[cur - WARP_W] = label
-          queue[qTail++] = cur - WARP_W
+        if (cy > 0 && cleanFg[cur - roiW] === 1 && labels[cur - roiW] === 0) {
+          labels[cur - roiW] = label
+          queue[qTail++] = cur - roiW
         }
-        if (cy + 1 < WARP_H && fg[cur + WARP_W] === 1 && labels[cur + WARP_W] === 0) {
-          labels[cur + WARP_W] = label
-          queue[qTail++] = cur + WARP_W
+        if (cy + 1 < roiH && cleanFg[cur + roiW] === 1 && labels[cur + roiW] === 0) {
+          labels[cur + roiW] = label
+          queue[qTail++] = cur + roiW
         }
       }
 
       const area = pixels.length
-      if (area < minArea || area > maxArea) continue
+      const cenU = roiX0 + sumX / area
+      const cenV = roiY0 + sumY / area
+      const metrics = getLocalBallRadii(H, HInv, cenU, cenV)
+      if (!metrics) continue
+      const { rSphere, rMinor } = metrics
 
       const bw = maxX - minX + 1
       const bh = maxY - minY + 1
       const aspect = Math.max(bw, bh) / Math.max(1, Math.min(bw, bh))
-      // Reject thin lines (cue stick, chalk streak, rail edge artifact)
-      if (aspect > 3.2) continue
-      if (bw > WARP_BALL_R_PX * 7 || bh > WARP_BALL_R_PX * 7) continue
 
-      // If two balls are touching (large & elongated), split into two ball centers along major axis
-      if (area > idealArea * 1.75 && aspect >= 1.45 && area <= idealArea * 3.6) {
-        const cx = sumX / area
-        const cy = sumY / area
+      // Minimum radius thickness rejects chalk lines, cue stick shafts, and rail shadow slivers!
+      const minCoreDist = Math.max(2.0, rMinor * 0.46)
+      if (maxDist < minCoreDist) continue
+
+      const sphereArea = Math.PI * rSphere * rSphere
+      const flatArea = Math.PI * rSphere * rMinor
+      const minArea = Math.max(12, flatArea * 0.3)
+      const maxArea = sphereArea * 9.5
+      if (area < minArea || area > maxArea) continue
+
+      // Reject huge non-ball intrusions (bridge hand, cue stick, wide rail strips)
+      if (bw > rSphere * 7 || bh > rSphere * 7) continue
+      if (maxDist > rSphere * 1.9) continue
+      if (aspect > 3.6 && maxDist < rSphere * 0.65) continue
+
+      // Single round ball vs touching cluster of 2+ balls
+      const isClearlySingle =
+        area <= sphereArea * 1.55 &&
+        bw <= rSphere * 2.55 &&
+        bh <= rSphere * 2.55 &&
+        aspect <= 1.55
+
+      if (isClearlySingle) {
+        // Blend distance peak and centroid slightly for subpixel accuracy on partially shadowed balls
+        const peakU = roiX0 + peakX
+        const peakV = roiY0 + peakY
+        const cu = cenU * 0.65 + peakU * 0.35
+        const cv = cenV * 0.65 + peakV * 0.35
+        const localM = getLocalBallRadii(H, HInv, cu, cv) ?? metrics
+        candidates.push({
+          cu,
+          cv,
+          rSphere: localM.rSphere,
+          rMinor: localM.rMinor,
+          blobHeight: bh,
+          score: (maxDist / localM.rSphere) * Math.min(1.2, area / Math.max(1, flatArea)),
+        })
+        continue
+      }
+
+      // Touching cluster (e.g. 2-ball + 7-ball, or 1/2/3 cluster): find well-separated EDT peaks
+      const peakCandidates: { x: number; y: number; d: number }[] = []
+      const peakFloor = Math.max(2.2, rMinor * 0.48)
+      for (const pIdx of pixels) {
+        const d0 = edt[pIdx]!
+        if (d0 < peakFloor) continue
+        const px = pIdx % roiW
+        const py = (pIdx - px) / roiW
+        // 3x3 smoothed EDT value for plateau stability
+        let smooth = 0
+        let cnt = 0
+        for (let oy = -1; oy <= 1; oy++) {
+          const ny = py + oy
+          if (ny < 0 || ny >= roiH) continue
+          for (let ox = -1; ox <= 1; ox++) {
+            const nx = px + ox
+            if (nx < 0 || nx >= roiW) continue
+            smooth += edt[ny * roiW + nx]!
+            cnt++
+          }
+        }
+        peakCandidates.push({ x: px, y: py, d: smooth / Math.max(1, cnt) })
+      }
+
+      peakCandidates.sort((a, b) => b.d - a.d)
+      const chosenPeaks: { x: number; y: number; d: number }[] = []
+      const minPeakSep = rSphere * 1.32
+
+      for (const pk of peakCandidates) {
+        const tooClose = chosenPeaks.some((c) => Math.hypot(c.x - pk.x, c.y - pk.y) < minPeakSep)
+        if (!tooClose) {
+          chosenPeaks.push(pk)
+          if (chosenPeaks.length >= 5) break
+        }
+      }
+
+      // Fallback: if 2 tightly touching balls merged into 1 elongated oval peak, split along principal axis
+      if (chosenPeaks.length === 1 && area > sphereArea * 1.75 && aspect >= 1.45) {
         let sxx = 0
         let sxy = 0
         let syy = 0
-        for (const p of pixels) {
-          const dx = (p % WARP_W) - cx
-          const dy = Math.floor(p / WARP_W) - cy
+        const mcx = sumX / area
+        const mcy = sumY / area
+        for (const pIdx of pixels) {
+          const dx = (pIdx % roiW) - mcx
+          const dy = Math.floor(pIdx / roiW) - mcy
           sxx += dx * dx
           sxy += dx * dy
           syy += dy * dy
         }
         const ang = 0.5 * Math.atan2(2 * sxy, sxx - syy)
-        const dirX = Math.cos(ang)
-        const dirY = Math.sin(ang)
-        const leftPx: number[] = []
-        const rightPx: number[] = []
-        let lx = 0
-        let ly = 0
-        let rx = 0
-        let ry = 0
-        for (const p of pixels) {
-          const px2 = p % WARP_W
-          const py2 = Math.floor(p / WARP_W)
-          if ((px2 - cx) * dirX + (py2 - cy) * dirY < 0) {
-            leftPx.push(p)
-            lx += px2
-            ly += py2
-          } else {
-            rightPx.push(p)
-            rx += px2
-            ry += py2
-          }
-        }
-        if (leftPx.length >= minArea && rightPx.length >= minArea) {
-          rawBlobs.push({
-            cx: lx / leftPx.length,
-            cy: ly / leftPx.length,
-            area: leftPx.length,
-            pixels: leftPx,
-          })
-          rawBlobs.push({
-            cx: rx / rightPx.length,
-            cy: ry / rightPx.length,
-            area: rightPx.length,
-            pixels: rightPx,
-          })
-          continue
-        }
+        const off = rSphere * 0.72
+        const dx = Math.cos(ang) * off
+        const dy = Math.sin(ang) * off
+        chosenPeaks.length = 0
+        chosenPeaks.push(
+          { x: mcx - dx, y: mcy - dy, d: maxDist },
+          { x: mcx + dx, y: mcy + dy, d: maxDist },
+        )
       }
 
-      rawBlobs.push({
-        cx: sumX / area,
-        cy: sumY / area,
-        area,
-        pixels,
-      })
+      for (const pk of chosenPeaks) {
+        const cu = roiX0 + pk.x
+        const cv = roiY0 + pk.y
+        const localM = getLocalBallRadii(H, HInv, cu, cv) ?? metrics
+        candidates.push({
+          cu,
+          cv,
+          rSphere: localM.rSphere,
+          rMinor: localM.rMinor,
+          blobHeight: Math.min(bh, localM.rSphere * 2.1),
+          score: pk.d / localM.rSphere,
+        })
+      }
     }
   }
 
-  // Merge detections closer than 1.45 * ball radius (e.g. a stripe ball split into two halves)
-  rawBlobs.sort((a, b) => b.area - a.area)
-  const mergedBlobs: RawBlob[] = []
-  const minSep = WARP_BALL_R_PX * 1.45
-  for (const blob of rawBlobs) {
-    const existing = mergedBlobs.find((m) => Math.hypot(m.cx - blob.cx, m.cy - blob.cy) < minSep)
+  // Merge any duplicate detections closer than 1.24 * rSphere (e.g. a ball + its cast shadow underneath)
+  candidates.sort((a, b) => b.score - a.score)
+  const merged: ImageCandidateBall[] = []
+  for (const cand of candidates) {
+    const existing = merged.find(
+      (m) => Math.hypot(m.cu - cand.cu, m.cv - cand.cv) < Math.max(m.rSphere, cand.rSphere) * 1.24,
+    )
     if (existing) {
-      const totalA = existing.area + blob.area
-      existing.cx = (existing.cx * existing.area + blob.cx * blob.area) / totalA
-      existing.cy = (existing.cy * existing.area + blob.cy * blob.area) / totalA
-      existing.area = totalA
-      existing.pixels.push(...blob.pixels)
+      const w1 = existing.score
+      const w2 = cand.score
+      const wt = Math.max(1e-6, w1 + w2)
+      existing.cu = (existing.cu * w1 + cand.cu * w2) / wt
+      existing.cv = (existing.cv * w1 + cand.cv * w2) / wt
+      existing.blobHeight = Math.max(existing.blobHeight, cand.blobHeight)
+      existing.score = Math.max(existing.score, cand.score)
     } else {
-      mergedBlobs.push(blob)
+      merged.push(cand)
     }
   }
 
-  // Limit to at most 11 strongest blobs (cue + 1..10)
-  const candidates = mergedBlobs.slice(0, ALL_BALL_IDS.length)
-  if (candidates.length === 0) return []
+  const allowedIds = gameMode === '9ball' ? NINE_BALL_IDS : ALL_BALL_IDS
+  if (merged.length === 0) return []
 
-  // 5. Extract color features inside each ball's core disc and build global assignment matrix
-  interface PairCost {
-    blobIdx: number
-    ballId: BallId
-    cost: number
-  }
-  const pairCosts: PairCost[] = []
+  // Screen "down toward camera" unit vector and bottom-edge line for 3D ball-height checks
+  const topMidU = (corners[0].u + corners[1].u) * 0.5
+  const topMidV = (corners[0].v + corners[1].v) * 0.5
+  const botMidU = (corners[3].u + corners[2].u) * 0.5
+  const botMidV = (corners[3].v + corners[2].v) * 0.5
+  const downLen = Math.hypot(botMidU - topMidU, botMidV - topMidV)
+  const downU = downLen > 1e-4 ? (botMidU - topMidU) / downLen : 0
+  const downV = downLen > 1e-4 ? (botMidV - topMidV) / downLen : 1
+  const topEdgeLine = lineFromPoints(corners[0], corners[1])
+  const bottomEdgeLine = lineFromPoints(corners[3], corners[2])
 
-  const coreR = WARP_BALL_R_PX * 0.85
-  const coreRSq = coreR * coreR
+  // 5. Extract crisp color features directly from original image pixels around each visual ball center
+  const keptCandidates: ImageCandidateBall[] = []
+  const costMatrix: number[][] = []
 
-  for (let bi = 0; bi < candidates.length; bi++) {
-    const blob = candidates[bi]!
-    let total = 0
+  for (const cand of merged) {
+    // On tilted photos, real ball centers stay inside the top & bottom rail shadow lines (never directly on the cushion lip)
+    const foreshorten = Math.min(1, cand.rMinor / Math.max(1e-4, cand.rSphere))
+    if (foreshorten < 0.85) {
+      if (topEdgeLine && linePointDist(topEdgeLine, { u: cand.cu, v: cand.cv }) < cand.rSphere * 0.5) {
+        continue
+      }
+      if (
+        bottomEdgeLine &&
+        linePointDist(bottomEdgeLine, { u: cand.cu, v: cand.cv }) < cand.rSphere * 0.72
+      ) {
+        continue
+      }
+    }
+
+    const coreR = Math.max(2.5, cand.rSphere * 0.72)
+    // Stay inside 0.80 * rSphere for stripe check so yellow+cyan anti-aliased edge pixels on small far balls don't mimic white caps
+    const rimR = Math.max(2.8, cand.rSphere * 0.8)
+    const coreRSq = coreR * coreR
+    const rimRSq = rimR * rimR
+
+    let coreTotal = 0
     let whiteCount = 0
     let darkCount = 0
+    let sumV = 0
+    let maxCoreV = 0
     const hues: number[] = []
     const sats: number[] = []
     const vals: number[] = []
+    const nonWhiteVals: number[] = []
 
-    const xMin = Math.max(0, Math.floor(blob.cx - coreR))
-    const xMax = Math.min(WARP_W - 1, Math.ceil(blob.cx + coreR))
-    const yMin = Math.max(0, Math.floor(blob.cy - coreR))
-    const yMax = Math.min(WARP_H - 1, Math.ceil(blob.cy + coreR))
+    let rimTotal = 0
+    let stripeWhiteCount = 0
+
+    const xMin = Math.max(0, Math.floor(cand.cu - rimR))
+    const xMax = Math.min(imgW - 1, Math.ceil(cand.cu + rimR))
+    const yMin = Math.max(0, Math.floor(cand.cv - rimR))
+    const yMax = Math.min(imgH - 1, Math.ceil(cand.cv + rimR))
 
     for (let y = yMin; y <= yMax; y++) {
       for (let x = xMin; x <= xMax; x++) {
-        if ((x - blob.cx) * (x - blob.cx) + (y - blob.cy) * (y - blob.cy) > coreRSq) continue
-        const off = (y * WARP_W + x) * 3
-        const r = warpRgb[off]!
-        const g = warpRgb[off + 1]!
-        const b = warpRgb[off + 2]!
+        const dSq = (x - cand.cu) * (x - cand.cu) + (y - cand.cv) * (y - cand.cv)
+        if (dSq > rimRSq) continue
+
+        const off = (y * imgW + x) * 4
+        const r = data[off]!
+        const g = data[off + 1]!
+        const b = data[off + 2]!
         const hsv = rgbToHsv(r, g, b)
-        total++
-        if (hsv.v >= 0.7 && hsv.s <= 0.25) {
+
+        // Exclude background cloth bleed right on the outer rim
+        const dRgbCloth = Math.hypot(r - clothR, g - clothG, b - clothB)
+        const isClothPixel =
+          dRgbCloth < 34 && hueDist(hsv.h, clothHsv.h) <= 14 && hsv.s >= clothHsv.s * 0.6
+
+        if (!isClothPixel) {
+          rimTotal++
+          if (hsv.v >= 0.68 && hsv.s <= 0.28) {
+            stripeWhiteCount++
+          }
+        }
+
+        if (dSq > coreRSq) continue
+
+        coreTotal++
+        sumV += hsv.v
+        if (hsv.v > maxCoreV) maxCoreV = hsv.v
+        if (hsv.v >= 0.7 && hsv.s <= 0.26) {
           whiteCount++
-        } else if (hsv.v <= 0.2) {
-          darkCount++
-        } else if (hsv.s >= 0.2) {
-          // Ignore cloth bleed pixels inside the disc
-          const dRgb = Math.hypot(r - clothR, g - clothG, b - clothB)
-          if (dRgb >= 26 || hueDist(hsv.h, clothHsv.h) >= 20) {
+        } else {
+          if (!isClothPixel) nonWhiteVals.push(hsv.v)
+          if (hsv.v <= 0.3) {
+            darkCount++
+          } else if (hsv.s >= 0.2 && !isClothPixel) {
             hues.push(hsv.h)
             sats.push(hsv.s)
             vals.push(hsv.v)
@@ -985,49 +1584,87 @@ export function detectBallsInQuad(
       }
     }
 
-    const denom = Math.max(1, total)
-    const whiteFrac = whiteCount / denom
-    const darkFrac = darkCount / denom
-    const coloredFrac = hues.length / denom
-    const ballH = circularMedianHue(hues)
-    const ballS = median(sats)
-    const ballV = median(vals)
-
-    for (const ballId of ALL_BALL_IDS) {
-      const cost = colorMatchCost(ballId, whiteFrac, darkFrac, coloredFrac, ballH, ballS, ballV)
-      pairCosts.push({ blobIdx: bi, ballId, cost })
+    const denom = Math.max(1, coreTotal)
+    const meanV = sumV / denom
+    const features: BallFeatures = {
+      whiteFrac: whiteCount / denom,
+      stripeWhiteFrac: stripeWhiteCount / Math.max(1, rimTotal),
+      darkFrac: darkCount / denom,
+      coloredFrac: hues.length / denom,
+      ballH: circularMedianHue(hues),
+      ballS: median(sats),
+      ballV: median(vals),
+      nonWhiteV: nonWhiteVals.length > 0 ? median(nonWhiteVals) : meanV,
+      meanV,
     }
+
+    // Filter out flat cast shadows on colored cloth (same hue as cloth, zero white highlight/number badge, not dark enough for 8-ball)
+    const isFlatClothShadow =
+      clothHsv.s >= 0.25 &&
+      features.whiteFrac < 0.01 &&
+      features.stripeWhiteFrac < 0.01 &&
+      maxCoreV < 0.65 &&
+      features.nonWhiteV > 0.33 &&
+      hues.length > 0 &&
+      hueDist(features.ballH, clothHsv.h) <= 10
+
+    if (isFlatClothShadow) continue
+
+    keptCandidates.push(cand)
+    costMatrix.push(allowedIds.map((ballId) => colorMatchCost(ballId, features)))
   }
 
-  // Greedy unique assignment sorted by lowest cost
-  pairCosts.sort((a, b) => a.cost - b.cost)
-  const usedBlobs = new Set<number>()
-  const usedIds = new Set<BallId>()
+  const finalCandidates = keptCandidates
+  if (finalCandidates.length === 0) return []
+
+  // 6. Solve exact optimal unique assignment across all balls on the table
+  const assignedCols = solveMinCostAssignment(costMatrix)
   const results: DetectedBall[] = []
 
-  for (const pair of pairCosts) {
-    if (usedBlobs.has(pair.blobIdx) || usedIds.has(pair.ballId)) continue
-    usedBlobs.add(pair.blobIdx)
-    usedIds.add(pair.ballId)
+  for (let i = 0; i < finalCandidates.length; i++) {
+    const col = assignedCols[i]!
+    if (col < 0 || col >= allowedIds.length) continue
+    const ballId = allowedIds[col]!
+    const cost = costMatrix[i]![col]!
+    // Drop shadow artifacts / non-ball blobs that fail to resemble any available ball color
+    if (cost > 82) continue
+    const cand = finalCandidates[i]!
 
-    const blob = candidates[pair.blobIdx]!
-    const tablePoint: Point = {
-      x: -HALF_LENGTH + ((blob.cx + 0.5) / WARP_W) * (2 * HALF_LENGTH),
-      y: HALF_WIDTH - ((blob.cy + 0.5) / WARP_H) * (2 * HALF_WIDTH),
+    // 3D sphere height -> cloth contact point shift:
+    // Only apply when the ball blob is taller than a flat foreshortened disc (real 3D sphere on tilted plane).
+    let contactU = cand.cu
+    let contactV = cand.cv
+    const foreshortenRatio = Math.min(1, cand.rMinor / Math.max(1e-4, cand.rSphere))
+    const isReal3DSphere = foreshortenRatio < 0.88 && cand.blobHeight > cand.rMinor * 2.3
+    if (isReal3DSphere) {
+      const cosElev = Math.sqrt(Math.max(0, 1 - foreshortenRatio * foreshortenRatio))
+      const shiftPx = 0.58 * cosElev * cand.rSphere
+      contactU += downU * shiftPx
+      contactV += downV * shiftPx
     }
-    const imagePoint = projectTablePointToImage(HInv, tablePoint)
-    if (!imagePoint) continue
 
-    const confidence = Math.max(0.1, Math.min(1, 1 - pair.cost / 120))
+    const mapped = mapImagePointToTable(H, { u: contactU, v: contactV })
+    if (!mapped) continue
+
+    const clampedTablePt: Point = {
+      x: Math.max(-(HALF_LENGTH - BALL_RADIUS), Math.min(HALF_LENGTH - BALL_RADIUS, mapped.x)),
+      y: Math.max(-(HALF_WIDTH - BALL_RADIUS), Math.min(HALF_WIDTH - BALL_RADIUS, mapped.y)),
+    }
+    const imagePoint = projectTablePointToImage(HInv, clampedTablePt) ?? {
+      u: contactU,
+      v: contactV,
+    }
+
+    const confidence = Math.max(0.1, Math.min(1, 1 - cost / 120))
     results.push({
-      id: pair.ballId,
+      id: ballId,
       imagePoint,
-      tablePoint,
+      tablePoint: clampedTablePt,
       confidence,
     })
   }
 
-  // Sort results cleanly: cue first, then numeric 1..10
+  // Sort cleanly: cue first, then numeric 1..10
   results.sort((a, b) => {
     if (a.id === 'cue') return -1
     if (b.id === 'cue') return 1
@@ -1043,7 +1680,7 @@ export function detectBallsInQuad(
  */
 export function extractRgbaFromImageElement(
   img: HTMLImageElement,
-  maxDimension = 640,
+  maxDimension = 800,
 ): { rgba: RgbaImage; scaleToNatural: number } | null {
   const natW = img.naturalWidth
   const natH = img.naturalHeight
