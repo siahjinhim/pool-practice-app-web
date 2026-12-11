@@ -31,6 +31,8 @@ export interface ShotHelperProps {
   /** Initial layout passed in (e.g., from a drill's "Open in Shot Helper" or Photo Tracing) */
   externalLayout: Layout | null
   externalLayoutVersion: number
+  /** When true, automatically calculate a shot suggestion as soon as externalLayout arrives */
+  externalAutoSuggest?: boolean
   onOpenPhotoTracer: () => void
 }
 
@@ -46,6 +48,7 @@ const DEFAULT_SHOT_LAYOUT: Layout = {
 export const ShotHelper: React.FC<ShotHelperProps> = ({
   externalLayout,
   externalLayoutVersion,
+  externalAutoSuggest = false,
   onOpenPhotoTracer,
 }) => {
   const [history, setHistory] = useState(() => createLayoutHistory(DEFAULT_SHOT_LAYOUT))
@@ -107,8 +110,13 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
       setActiveStepIndex(0)
       setAdjustPrompt(null)
       setSearchError(null)
+      if (externalAutoSuggest && getLowestObjectBall(externalLayout)) {
+        const hasCue = Boolean(getCueBall(externalLayout))
+        setBallInHand(!hasCue)
+        void runSearchForLayout(externalLayout, !hasCue)
+      }
     }
-  }, [externalLayout, externalLayoutVersion])
+  }, [externalLayout, externalLayoutVersion, externalAutoSuggest])
 
   const commitLayout = (next: Layout) => {
     setHistory((prev) => pushLayout(prev, next))

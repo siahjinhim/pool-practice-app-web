@@ -290,6 +290,22 @@ test.describe('Pool Practice App — End-to-End User Flows', () => {
     await expect(page.getByTestId('ball-cue')).toBeVisible()
     await expect(page.getByTestId('ball-1')).toBeVisible()
 
+    // Also verify one-tap Auto-detect table & balls -> Place & Suggest Shot
+    await page.getByTestId('nav-photo-trace').click()
+    await page.getByTestId('photo-tracer-file-input').setInputFiles({
+      name: 'end-view-table.png',
+      mimeType: 'image/png',
+      buffer: Buffer.from(pngBase64, 'base64'),
+    })
+    await expect(page.getByTestId('auto-detect-all-btn')).toBeEnabled()
+    await page.getByTestId('auto-detect-all-btn').click()
+    await expect(page.getByTestId('detect-status-msg')).toContainText('Detected')
+    await expect(page.getByTestId('tracer-projected-guides')).toBeVisible()
+    await expect(page.getByTestId('apply-and-suggest-btn')).toBeEnabled()
+
+    await page.getByTestId('apply-and-suggest-btn').click()
+    await expect(page.getByTestId('rec-headline')).toBeVisible({ timeout: 10000 })
+
     expect(errors).toEqual([])
   })
 

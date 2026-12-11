@@ -135,6 +135,47 @@ export function computeHomography(
 }
 
 /**
+ * Invert a 3x3 homography matrix H (mapping image -> table) to H^-1 (mapping table -> image).
+ * Returns null if H is singular.
+ */
+export function invertHomography(H: HomographyMatrix): HomographyMatrix | null {
+  const [a, b, c, d, e, f, g, h, i] = H
+  const A = e * i - f * h
+  const B = -(d * i - f * g)
+  const C = d * h - e * g
+  const D = -(b * i - c * h)
+  const E = a * i - c * g
+  const F = -(a * h - b * g)
+  const G = b * f - c * e
+  const I0 = -(a * f - c * d)
+  const K = a * e - b * d
+
+  const det = a * A + b * B + c * C
+  if (Math.abs(det) < 1e-12 || !Number.isFinite(det)) return null
+  const invDet = 1 / det
+  const raw: HomographyMatrix = [
+    A * invDet, D * invDet, G * invDet,
+    B * invDet, E * invDet, I0 * invDet,
+    C * invDet, F * invDet, K * invDet,
+  ]
+  if (raw.some((v) => !Number.isFinite(v))) return null
+  return raw
+}
+
+/**
+ * Project a table coordinate (x, y in metres) back onto image pixel coordinates (u, v)
+ * using an inverse homography matrix H^-1.
+ */
+export function projectTablePointToImage(HInv: HomographyMatrix, pt: Point): ImagePoint | null {
+  const w = HInv[6] * pt.x + HInv[7] * pt.y + HInv[8]
+  if (Math.abs(w) < 1e-10) return null
+  const u = (HInv[0] * pt.x + HInv[1] * pt.y + HInv[2]) / w
+  const v = (HInv[3] * pt.x + HInv[4] * pt.y + HInv[5]) / w
+  if (!Number.isFinite(u) || !Number.isFinite(v)) return null
+  return { u, v }
+}
+
+/**
  * Map a single image pixel (u, v) into table metres (x, y) using homography H.
  */
 export function applyHomography(H: HomographyMatrix, pt: ImagePoint): Point | null {

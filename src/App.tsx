@@ -29,6 +29,7 @@ export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<ActiveTab>('shot-helper')
   const [externalLayout, setExternalLayout] = useState<Layout | null>(null)
   const [externalLayoutVersion, setExternalLayoutVersion] = useState(0)
+  const [externalAutoSuggest, setExternalAutoSuggest] = useState(false)
 
   // Optional PWA home screen install prompt
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null)
@@ -97,8 +98,9 @@ export const App: React.FC = () => {
     return () => sub.subscription.unsubscribe()
   }, [refreshCloudData])
 
-  const openLayoutInShotHelper = (layout: Layout) => {
+  const openLayoutInShotHelper = (layout: Layout, autoSuggest = false) => {
     setExternalLayout(layout)
+    setExternalAutoSuggest(autoSuggest)
     setExternalLayoutVersion((v) => v + 1)
     setActiveTab('shot-helper')
   }
@@ -167,6 +169,7 @@ export const App: React.FC = () => {
           <ShotHelper
             externalLayout={externalLayout}
             externalLayoutVersion={externalLayoutVersion}
+            externalAutoSuggest={externalAutoSuggest}
             onOpenPhotoTracer={() => setActiveTab('photo-trace')}
           />
         )}
@@ -237,7 +240,8 @@ export const App: React.FC = () => {
 
         {activeTab === 'photo-trace' && (
           <PhotoTracer
-            onApplyLayout={openLayoutInShotHelper}
+            onApplyLayout={(layout) => openLayoutInShotHelper(layout, false)}
+            onApplyAndSuggest={(layout) => openLayoutInShotHelper(layout, true)}
             onCancel={() => setActiveTab('shot-helper')}
           />
         )}

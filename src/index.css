@@ -1121,7 +1121,47 @@ body {
 
 .upload-dropzone {
   text-align: center;
-  padding: 2.5rem 1.25rem;
+  padding: 2.25rem 1.25rem;
+}
+
+.dropzone-lead {
+  font-size: 1rem;
+  margin: 0 auto 1rem;
+  max-width: 520px;
+}
+
+.dropzone-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.65rem;
+}
+
+.tracer-auto-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-bottom: 0.65rem;
+}
+
+.tracer-edit-ball-bar {
+  margin-top: 0.65rem;
+  padding: 0.65rem 0.75rem;
+  border-radius: 10px;
+  background: rgba(234, 179, 8, 0.14);
+  border: 1px solid rgba(234, 179, 8, 0.48);
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.tracer-edit-ball-top {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.88rem;
 }
 
 .tracer-grid {
