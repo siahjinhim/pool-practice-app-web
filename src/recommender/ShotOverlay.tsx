@@ -62,9 +62,42 @@ export const ShotOverlay: React.FC<ShotOverlayProps> = ({
   const ballR = BALL_RADIUS * SVG_SCALE
   const ghostSvg = ghostBall ? tableToSvg(ghostBall) : null
   const cueStop = cueStopPt ? tableToSvg(cueStopPt) : null
+  const bihCueSvg =
+    recommendation.isBallInHand && activeStepIndex === 0 && recommendation.recommendedCuePosition
+      ? tableToSvg(recommendation.recommendedCuePosition)
+      : null
 
   return (
     <g className="shot-overlay" pointerEvents="none" data-testid="shot-overlay">
+      {/* 0. Ball-in-hand cue ball placement ring */}
+      {bihCueSvg && (
+        <g data-testid="bih-placement-marker">
+          <circle
+            cx={bihCueSvg.x}
+            cy={bihCueSvg.y}
+            r={ballR + 18}
+            fill="rgba(34, 197, 94, 0.2)"
+            stroke="#4ade80"
+            strokeWidth={6}
+            strokeDasharray="12 8"
+          />
+          <text
+            x={bihCueSvg.x}
+            y={bihCueSvg.y - ballR - 26}
+            textAnchor="middle"
+            fontSize={32}
+            fontWeight="800"
+            fill="#86efac"
+            stroke="#06140f"
+            strokeWidth={5}
+            paintOrder="stroke"
+            fontFamily="system-ui, -apple-system, sans-serif"
+          >
+            Place cue here
+          </text>
+        </g>
+      )}
+
       {/* 1. Rough position plan for next two balls — visually lighter than main shot */}
       {followUps.map((step, idx) => {
         const opacity = idx === 0 ? 0.42 : 0.25

@@ -58,6 +58,14 @@ test.describe('Pool Practice App — End-to-End User Flows', () => {
     await expect(page.getByTestId('ball-1')).toHaveCount(0)
     await expect(page.getByTestId('rec-headline')).toContainText('2-ball', { timeout: 10000 })
 
+    // Test Ball in Hand mode (even after removing the cue ball!)
+    await page.getByTestId('tray-ball-cue').click()
+    await expect(page.getByTestId('ball-cue')).toHaveCount(0)
+    await page.getByTestId('ball-in-hand-toggle').click()
+    await page.getByTestId('suggest-shot-btn').click()
+    await expect(page.getByTestId('bih-placement-marker')).toBeVisible({ timeout: 10000 })
+    await expect(page.getByTestId('rec-kind')).toContainText('Ball in hand')
+
     // Verify no horizontal page overflow
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth,

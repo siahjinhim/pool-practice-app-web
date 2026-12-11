@@ -1,10 +1,11 @@
 import type { Layout } from '../table/model'
 import { recommendShot } from './recommender'
-import type { ShotRecommendation } from './types'
+import type { RecommendOptions, ShotRecommendation } from './types'
 
 export interface WorkerRequest {
   requestId: number
   layout: Layout
+  options?: RecommendOptions
 }
 
 export interface WorkerResponse {
@@ -14,9 +15,9 @@ export interface WorkerResponse {
 }
 
 self.onmessage = (e: MessageEvent<WorkerRequest>) => {
-  const { requestId, layout } = e.data
+  const { requestId, layout, options } = e.data
   try {
-    const recommendation = recommendShot(layout)
+    const recommendation = recommendShot(layout, options)
     const msg: WorkerResponse = { requestId, recommendation }
     self.postMessage(msg)
   } catch (err) {

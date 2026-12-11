@@ -1,5 +1,5 @@
 import type { Layout } from '../table/model'
-import type { ShotRecommendation } from './types'
+import type { RecommendOptions, ShotRecommendation } from './types'
 import type { WorkerRequest, WorkerResponse } from './worker'
 
 let workerInstance: Worker | null = null
@@ -41,15 +41,18 @@ function getWorker(): Worker {
 /**
  * Run the shot recommender in a background Web Worker so the UI never freezes.
  */
-export function recommendShotAsync(layout: Layout): Promise<ShotRecommendation> {
+export function recommendShotAsync(
+  layout: Layout,
+  options?: RecommendOptions,
+): Promise<ShotRecommendation> {
   if (typeof Worker === 'undefined') {
-    return import('./recommender').then((m) => m.recommendShot(layout))
+    return import('./recommender').then((m) => m.recommendShot(layout, options))
   }
   const worker = getWorker()
   const requestId = nextRequestId++
   return new Promise((resolve, reject) => {
     pending.set(requestId, { resolve, reject })
-    const req: WorkerRequest = { requestId, layout }
+    const req: WorkerRequest = { requestId, layout, options }
     worker.postMessage(req)
   })
 }

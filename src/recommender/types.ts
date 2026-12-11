@@ -3,6 +3,7 @@ import type { SimulationResult } from '../physics'
 
 export type RecommendationKind =
   | 'direct-pot'
+  | 'bank-1-rail'
   | 'kick-1-rail'
   | 'kick-2-rail'
   | 'legal-hit-only'
@@ -53,6 +54,15 @@ export interface ShotRecommendation {
   fullPlan?: LookaheadStep[]
   /** If the run-out plan could not continue past a later ball, the ball ID where it stalled */
   stalledAtBallId?: ObjectBallId | null
+  /** True when the recommendation was computed with Ball in Hand */
+  isBallInHand?: boolean
+  /** Recommended cue-ball placement in metres when Ball in Hand is active */
+  recommendedCuePosition?: Point
   /** Wall-clock compute time in ms (for diagnostics) */
   computeTimeMs: number
+}
+
+export interface RecommendOptions {
+  /** When true, the recommender also chooses the optimal cue ball placement anywhere on the table */
+  ballInHand?: boolean
 }

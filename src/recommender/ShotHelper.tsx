@@ -49,6 +49,7 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
 }) => {
   const [history, setHistory] = useState(() => createLayoutHistory(DEFAULT_SHOT_LAYOUT))
   const [selectedBallId, setSelectedBallId] = useState<BallId | null>(null)
+  const [ballInHand, setBallInHand] = useState(false)
   const [recommendation, setRecommendation] = useState<ShotRecommendation | null>(null)
   const [activeStepIndex, setActiveStepIndex] = useState(0)
   const [adjustPrompt, setAdjustPrompt] = useState<string | null>(null)
@@ -70,9 +71,12 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
   const clampedStepIdx = fullPlan.length > 0 ? Math.min(activeStepIndex, fullPlan.length - 1) : 0
   const activePlanStep = fullPlan.length > 0 ? (fullPlan[clampedStepIdx] ?? null) : null
   const isPreviewingFutureShot = activePlanStep !== null && clampedStepIdx > 0
+  const isPreviewingBallInHand =
+    activePlanStep !== null && clampedStepIdx === 0 && Boolean(recommendation?.isBallInHand)
 
-  // Table displays the real editable layout on Shot 1, or the simulated pre-shot layout when previewing Shot 2+
-  const displayedLayout = isPreviewingFutureShot ? activePlanStep.layoutBefore : layout
+  // Table displays the real editable layout on normal Shot 1, or the simulated layout when previewing Shot 2+ or a Ball-in-Hand suggestion
+  const displayedLayout =
+    isPreviewingFutureShot || isPreviewingBallInHand ? activePlanStep.layoutBefore : layout
 
   // Accept layout pushed in from a Drill or Photo Tracer
   useEffect(() => {
@@ -128,13 +132,13 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
     setAdjustPrompt(null)
   }
 
-  const runSearchForLayout = async (targetLayout: Layout) => {
+  const runSearchForLayout = async (targetLayout: Layout, useBallInHand = false) => {
     const searchId = ++activeSearchIdRef.current
     setIsSearching(true)
     setSearchError(null)
     setAdjustPrompt(null)
     try {
-      const rec = await recommendShotAsync(targetLayout)
+      const rec = await recommendShotAsync(targetLayout, { ballInHand: useBallInHand })
       if (activeSearchIdRef.current !== searchId) return
       setRecommendation(rec)
       setActiveStepIndex(0)
@@ -149,7 +153,26 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
   }
 
   const handleSuggestShot = () => {
-    void runSearchForLayout(layout)
+    void runSearchForLayout(layout, ballInHand)
+  }
+
+  const handleToggleBallInHand = () => {
+    setBallInHand((prev) => !prev)
+    setRecommendation(null)
+    setActiveStepIndex(0)
+    setAdjustPrompt(null)
+  }
+
+  const handleLockCueBallHere = () => {
+    const pos = recommendation?.recommendedCuePosition
+    if (!pos) return
+    const nextLayout = upsertBall(layout, 'cue', pos)
+    setHistory((prev) => pushLayout(prev, nextLayout))
+    setBallInHand(false)
+    setRecommendation(null)
+    setActiveStepIndex(0)
+    setSelectedBallId('cue')
+    setAdjustPrompt('Cue ball placed! You can fine-tune its position or press Suggest a shot.')
   }
 
   /** User made Shot 1 as planned: advance table to simulated post-shot layout and immediately plan remaining balls */
@@ -158,12 +181,13 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
     if (!firstStep) return
     const nextLayout = firstStep.layoutAfter
     setHistory((prev) => pushLayout(prev, nextLayout))
+    setBallInHand(false)
     setRecommendation(null)
     setActiveStepIndex(0)
     setSelectedBallId(null)
     const remainingObj = getSortedObjectBalls(nextLayout)
     if (remainingObj.length > 0 && getCueBall(nextLayout)) {
-      void runSearchForLayout(nextLayout)
+      void runSearchForLayout(nextLayout, false)
     } else {
       setAdjustPrompt('Rack cleared! Press Undo to replay or place new balls.')
     }
@@ -173,8 +197,12 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
   const handleMadeMoveCueBall = () => {
     const targetId = recommendation?.targetBallId
     if (targetId === null || targetId === undefined) return
-    const nextLayout = removeBall(layout, targetId)
+    let nextLayout = removeBall(layout, targetId)
+    if (recommendation?.recommendedCuePosition && !getCueBall(nextLayout)) {
+      nextLayout = upsertBall(nextLayout, 'cue', recommendation.recommendedCuePosition)
+    }
     setHistory((prev) => pushLayout(prev, nextLayout))
+    setBallInHand(false)
     setRecommendation(null)
     setActiveStepIndex(0)
     setSelectedBallId('cue')
@@ -185,6 +213,10 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
 
   /** User missed Shot 1 (or balls scattered): clear overlay so they can move balls to real spots and recalculate */
   const handleMissedAdjustTable = () => {
+    if (recommendation?.recommendedCuePosition && !getCueBall(layout)) {
+      setHistory((prev) => pushLayout(prev, upsertBall(layout, 'cue', recommendation.recommendedCuePosition!)))
+    }
+    setBallInHand(false)
     setRecommendation(null)
     setActiveStepIndex(0)
     setSelectedBallId('cue')
@@ -215,9 +247,13 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
 
   const displayedStrike = activePlanStep ? activePlanStep.strike : recommendation?.strike
   const displayedHeadline = activePlanStep
-    ? `Pot the ${activePlanStep.ballId}-ball into the ${activePlanStep.pocketId ? pocketLabel(activePlanStep.pocketId) : 'pocket'}`
+    ? clampedStepIdx === 0 && recommendation?.label
+      ? recommendation.label
+      : `Pot the ${activePlanStep.ballId}-ball into the ${activePlanStep.pocketId ? pocketLabel(activePlanStep.pocketId) : 'pocket'}`
     : recommendation?.label
   const displayedReason = activePlanStep ? activePlanStep.reason : recommendation?.reason
+
+  const canSuggest = Boolean(lowestBall && (ballInHand || cueBall))
 
   return (
     <section className="shot-helper-layout" aria-label="Shot helper">
@@ -228,10 +264,24 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
               type="button"
               className="btn btn-primary btn-lg"
               onClick={handleSuggestShot}
-              disabled={isSearching || !cueBall || !lowestBall}
+              disabled={isSearching || !canSuggest}
               data-testid="suggest-shot-btn"
             >
-              {isSearching ? 'Calculating…' : 'Suggest a shot'}
+              {isSearching
+                ? 'Calculating…'
+                : ballInHand
+                  ? 'Plan Ball in Hand'
+                  : 'Suggest a shot'}
+            </button>
+
+            <button
+              type="button"
+              className={`btn ${ballInHand ? 'btn-bih-active' : 'btn-secondary'}`}
+              onClick={handleToggleBallInHand}
+              aria-pressed={ballInHand}
+              data-testid="ball-in-hand-toggle"
+            >
+              {ballInHand ? '✓ Ball in hand' : 'Ball in hand'}
             </button>
 
             <button
@@ -488,15 +538,21 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
               <div className={`rec-badge rec-badge-${recommendation.kind}`} data-testid="rec-kind">
                 {isPreviewingFutureShot
                   ? `Planned Shot ${clampedStepIdx + 1}`
-                  : recommendation.kind === 'direct-pot'
-                    ? 'Recommended pot'
-                    : recommendation.kind === 'kick-1-rail'
-                      ? '1-rail kick (approximate)'
-                      : recommendation.kind === 'kick-2-rail'
-                        ? '2-rail kick (approximate)'
-                        : recommendation.kind === 'legal-hit-only'
-                          ? 'Legal hit only'
-                          : 'No shot found'}
+                  : recommendation.isBallInHand
+                    ? recommendation.kind === 'bank-1-rail'
+                      ? 'Ball in hand · 1-rail bank (approx.)'
+                      : 'Ball in hand'
+                    : recommendation.kind === 'direct-pot'
+                      ? 'Recommended pot'
+                      : recommendation.kind === 'bank-1-rail'
+                        ? '1-rail bank (approximate)'
+                        : recommendation.kind === 'kick-1-rail'
+                          ? '1-rail kick (approximate)'
+                          : recommendation.kind === 'kick-2-rail'
+                            ? '2-rail kick (approximate)'
+                            : recommendation.kind === 'legal-hit-only'
+                              ? 'Legal hit only'
+                              : 'No shot found'}
               </div>
 
               <h3 className="rec-headline" data-testid="rec-headline">
@@ -519,37 +575,48 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
                 )}
 
               {/* Post-shot progression buttons (after you try Shot 1 on the real table) */}
-              {recommendation.kind === 'direct-pot' && fullPlan.length > 0 && (
-                <div className="after-shot-box" data-testid="after-shot-box">
-                  <h4>After you shoot Shot 1</h4>
-                  <div className="after-shot-actions">
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
-                      onClick={handleMadeAsPlanned}
-                      data-testid="made-as-planned-btn"
-                    >
-                      ✓ Made it (as planned)
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={handleMadeMoveCueBall}
-                      data-testid="made-move-cue-btn"
-                    >
-                      ✓ Made it (move cue ball)
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-sm"
-                      onClick={handleMissedAdjustTable}
-                      data-testid="missed-adjust-btn"
-                    >
-                      ✗ Missed / adjust
-                    </button>
+              {(recommendation.kind === 'direct-pot' || recommendation.kind === 'bank-1-rail') &&
+                fullPlan.length > 0 && (
+                  <div className="after-shot-box" data-testid="after-shot-box">
+                    <h4>After you shoot Shot 1</h4>
+                    <div className="after-shot-actions">
+                      {recommendation.isBallInHand && recommendation.recommendedCuePosition && (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={handleLockCueBallHere}
+                          data-testid="lock-bih-cue-btn"
+                        >
+                          Place cue ball here
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={handleMadeAsPlanned}
+                        data-testid="made-as-planned-btn"
+                      >
+                        ✓ Made it (as planned)
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={handleMadeMoveCueBall}
+                        data-testid="made-move-cue-btn"
+                      >
+                        ✓ Made it (move cue ball)
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={handleMissedAdjustTable}
+                        data-testid="missed-adjust-btn"
+                      >
+                        ✗ Missed / adjust
+                      </button>
+                    </div>
                   </div>
-                </div>
-              )}
+                )}
 
               <div className="legend-box">
                 <div className="legend-item">

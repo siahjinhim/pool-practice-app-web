@@ -65,3 +65,32 @@ export function buildKickReason(
 export function buildLegalHitReason(targetBallId: ObjectBallId): string {
   return `No clean direct pot on the ${targetBallId}-ball is available; showing the simplest legal contact that drives a ball to a rail.`
 }
+
+export function buildBankReason(
+  targetBallId: ObjectBallId,
+  pocketId: PocketId,
+  nextBallId: ObjectBallId | null,
+  hasNextDirectPot: boolean,
+): string {
+  const pocket = pocketLabel(pocketId)
+  if (nextBallId !== null && hasNextDirectPot) {
+    return `No clean direct pot is available; this approximate one-rail bank sends the ${targetBallId}-ball into the ${pocket} clear of a double kiss and leaves a shot on the ${nextBallId}-ball.`
+  }
+  return `No clean direct pot is available; this approximate one-rail bank sends the ${targetBallId}-ball into the ${pocket} cleanly without a double kiss.`
+}
+
+export function buildBallInHandReason(
+  targetBallId: ObjectBallId,
+  pocketId: PocketId,
+  nextBallId: ObjectBallId | null,
+  isLastBall: boolean,
+): string {
+  const pocket = pocketLabel(pocketId)
+  if (isLastBall) {
+    return `Ball in hand: place the cue ball at the highlighted spot for a comfortable, low-risk pot on the final ${targetBallId}-ball into the ${pocket}.`
+  }
+  if (nextBallId !== null) {
+    return `Ball in hand: placing the cue ball here gives an easy pot on the ${targetBallId}-ball into the ${pocket} with a natural line to the ${nextBallId}-ball.`
+  }
+  return `Ball in hand: placing the cue ball here gives the cleanest pot on the ${targetBallId}-ball into the ${pocket}.`
+}

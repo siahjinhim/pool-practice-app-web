@@ -190,6 +190,16 @@ body {
   background: #233c34;
 }
 
+.btn-bih-active {
+  background: rgba(34, 197, 94, 0.22);
+  border-color: #4ade80;
+  color: #bbf7d0;
+}
+
+.btn-bih-active:hover:not(:disabled) {
+  background: rgba(34, 197, 94, 0.32);
+}
+
 .btn-ghost {
   background: transparent;
   border-color: var(--border);
@@ -394,6 +404,11 @@ body {
 .rec-badge-direct-pot {
   background: rgba(34, 197, 94, 0.2);
   color: #86efac;
+}
+
+.rec-badge-bank-1-rail {
+  background: rgba(168, 85, 247, 0.22);
+  color: #e9d5ff;
 }
 
 .rec-badge-kick-1-rail,

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
-import { BALL_DIAMETER, MAX_BALL_X, MAX_BALL_Y, type Layout } from '../table'
+import { BALL_DIAMETER, MAX_BALL_X, MAX_BALL_Y, isInsidePlayingSurface, overlapsAny, type Layout } from '../table'
 import { simulate } from '../physics'
+import { hasDoubleKiss, isCleanOneRailBank } from './banks'
 import { isCleanDirectPot } from './directPot'
 import { recommendShot } from './recommender'
 import type { ShotRecommendation } from './types'
@@ -24,6 +25,11 @@ function verifyRecommendationByResimulation(layout: Layout, rec: ShotRecommendat
     const targetStart = layout.balls.find((b) => b.id === rec.targetBallId)?.position
     expect(isCleanDirectPot(resim, rec.targetBallId!, rec.targetPocketId!, targetStart)).toBe(true)
     expect(rec.landingZone && rec.landingZone.length >= 3).toBe(true)
+    expect(rec.ghostBall).toBeDefined()
+  } else if (rec.kind === 'bank-1-rail') {
+    expect(rec.targetPocketId).toBeDefined()
+    expect(isCleanOneRailBank(resim, rec.targetBallId!, rec.targetPocketId!)).toBe(true)
+    expect(hasDoubleKiss(resim, rec.targetBallId!)).toBe(false)
     expect(rec.ghostBall).toBeDefined()
   } else if (rec.kind === 'kick-1-rail' || rec.kind === 'kick-2-rail') {
     expect(resim.legalRailOrPotAfterHit).toBe(true)
@@ -277,5 +283,70 @@ describe('Section 4.5 Shot Recommender Tests', () => {
       const resim = simulate(step.layoutBefore, step.strike, step.aimAngle, { recordPaths: false })
       expect(isCleanDirectPot(resim, step.ballId, step.pocketId!, targetStart)).toBe(true)
     }
+  })
+
+  it('13. Kiss-free 1-rail bank: suggests a clean cross-side bank when no direct pot exists', () => {
+    // Classic easy 1-rail cross-side bank: 1-ball at (0.36, 0.30) banks cleanly off the top rail (x ~ 0.28)
+    // into bottom-middle (0, -0.635). Cue ball at (0.62, -0.08) cuts it up-left so cue ball clears cleanly
+    // out of the rebound lane (zero double kiss). Blockers cover direct top-left/top-middle/top-right pots.
+    const layout: Layout = {
+      balls: [
+        { id: 'cue', position: { x: 0.62, y: -0.08 } },
+        { id: 1, position: { x: 0.36, y: 0.30 } },
+        // Block direct top-middle and top-left lines from 1-ball
+        { id: 2, position: { x: 0.14, y: 0.49 } },
+        { id: 3, position: { x: -0.35, y: 0.44 } },
+      ],
+    }
+    const rec = recommendShot(layout)
+    expect(rec.kind).toBe('bank-1-rail')
+    expect(rec.targetBallId).toBe(1)
+    expect(rec.targetPocketId).toBe('bottom-middle')
+    expect(rec.label.toLowerCase()).toContain('approximate')
+    verifyRecommendationByResimulation(layout, rec)
+  })
+
+  it('14. Double-kiss rejection: never recommends a bank that double-kisses the cue ball', () => {
+    // Straight-on cross-side setup where hitting dead-centre straight into the top rail rebounds right back into the cue ball
+    const layout: Layout = {
+      balls: [
+        { id: 'cue', position: { x: 0.0, y: -0.1 } },
+        { id: 1, position: { x: 0.0, y: 0.25 } },
+        // Block direct pockets
+        { id: 2, position: { x: -0.5, y: 0.42 } },
+        { id: 3, position: { x: 0.5, y: 0.42 } },
+        { id: 4, position: { x: 0.0, y: 0.52 } },
+      ],
+    }
+    const rec = recommendShot(layout)
+    if (rec.kind === 'bank-1-rail') {
+      verifyRecommendationByResimulation(layout, rec)
+    } else {
+      expect(['legal-hit-only', 'kick-1-rail', 'kick-2-rail', 'no-shot']).toContain(rec.kind)
+    }
+  })
+
+  it('15. Ball in Hand: works without cue ball on table, picks optimal cue placement, and plans full run-out', () => {
+    const layout: Layout = {
+      balls: [
+        { id: 1, position: { x: 0.55, y: 0.28 } },
+        { id: 2, position: { x: 0.52, y: -0.3 } },
+        { id: 3, position: { x: -0.55, y: -0.28 } },
+        { id: 4, position: { x: -0.62, y: 0.32 } },
+      ],
+    }
+    const rec = recommendShot(layout, { ballInHand: true })
+    expect(rec.isBallInHand).toBe(true)
+    expect(rec.kind).toBe('direct-pot')
+    expect(rec.recommendedCuePosition).toBeDefined()
+    expect(isInsidePlayingSurface(rec.recommendedCuePosition!)).toBe(true)
+    expect(overlapsAny(rec.recommendedCuePosition!, layout.balls)).toBe(false)
+    expect(rec.fullPlan && rec.fullPlan.length).toBeGreaterThanOrEqual(3)
+
+    // Independently re-simulate Shot 1 with cue ball placed at recommendedCuePosition
+    const layoutWithCue: Layout = {
+      balls: [{ id: 'cue', position: rec.recommendedCuePosition! }, ...layout.balls],
+    }
+    verifyRecommendationByResimulation(layoutWithCue, rec)
   })
 })

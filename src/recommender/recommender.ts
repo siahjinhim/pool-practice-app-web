@@ -7,12 +7,19 @@ import {
   type Point,
 } from '../table/model'
 import { simulate } from '../physics'
+import { recommendBallInHand } from './ballInHand'
+import { searchOneRailBank } from './banks'
 import { buildPostShotLayout, searchDirectPots } from './directPot'
 import { canCueReachTargetDirectly, pocketLabel } from './geometry'
 import { searchOneRailKick, searchSimpleLegalHit, searchTwoRailKick } from './kicks'
 import { planRunout } from './lookahead'
-import { buildDirectPotReason, buildKickReason, buildLegalHitReason } from './reason'
-import type { LookaheadStep, ShotRecommendation } from './types'
+import {
+  buildBankReason,
+  buildDirectPotReason,
+  buildKickReason,
+  buildLegalHitReason,
+} from './reason'
+import type { LookaheadStep, RecommendOptions, ShotRecommendation } from './types'
 import { computeLandingZone } from './uncertainty'
 import { SHOT_WEIGHTS } from './weights'
 
@@ -45,8 +52,16 @@ function findGhostBallFromPath(
  * Main shot recommender entry point (Section 4.3).
  * Every returned path comes strictly from the physics simulation.
  */
-export function recommendShot(layout: Layout): ShotRecommendation {
+export function recommendShot(
+  layout: Layout,
+  options: RecommendOptions = {},
+): ShotRecommendation {
   const start = nowMs()
+
+  if (options.ballInHand) {
+    return recommendBallInHand(layout, start)
+  }
+
   const cueBall = getCueBall(layout)
   const lowestBall = getLowestObjectBall(layout)
 
@@ -185,7 +200,65 @@ export function recommendShot(layout: Layout): ShotRecommendation {
       }
     }
 
-    // Step 2c: directly reachable, but no clean direct pot -> say "no good pot found" + simplest legal hit if possible
+    // Step 2b-bank: directly reachable with no clean direct pot -> check for a sensible, kiss-free 1-rail bank
+    const bank = searchOneRailBank(layout, cueBall.position, lowestBall)
+    if (bank) {
+      const fullSim = simulate(layout, bank.strike, bank.aimAngle, {
+        recordPaths: true,
+        maxTimeSeconds: 12,
+      })
+      const cueStop = fullSim.finalPositions['cue']
+      const landing = cueStop
+        ? computeLandingZone(layout, bank.strike, bank.aimAngle, cueStop)
+        : undefined
+      const remainingAfterFirst = Math.max(0, sortedObjs.length - 1)
+      const runout = isLastBall
+        ? { steps: [] as LookaheadStep[], stalledAtBallId: null }
+        : planRunout(buildPostShotLayout(layout, fullSim), remainingAfterFirst)
+
+      const mainReason = buildBankReason(
+        lowestBall.id,
+        bank.pocketId,
+        nextBallId,
+        bank.hasNextDirectPot,
+      )
+      const firstStep: LookaheadStep = {
+        ballId: lowestBall.id,
+        pocketId: bank.pocketId,
+        strike: bank.strike,
+        aimAngle: bank.aimAngle,
+        cuePath: fullSim.paths['cue'] ?? [],
+        objectPath: fullSim.paths[String(lowestBall.id)] ?? [],
+        ghostBall: bank.ghostBall,
+        finalCuePosition: cueStop,
+        landingZone: landing?.polygon,
+        layoutBefore: cloneLayout(layout),
+        layoutAfter: buildPostShotLayout(layout, fullSim),
+        reason: mainReason,
+        cueBallRailContacts: fullSim.cueBallRailContacts,
+        isPot: true,
+      }
+
+      return {
+        kind: 'bank-1-rail',
+        label: `1-rail bank on the ${lowestBall.id}-ball into the ${pocketLabel(bank.pocketId)} (approximate)`,
+        reason: mainReason,
+        isApproximate: true,
+        targetBallId: lowestBall.id,
+        targetPocketId: bank.pocketId,
+        strike: bank.strike,
+        aimAngle: bank.aimAngle,
+        ghostBall: bank.ghostBall,
+        simulation: fullSim,
+        landingZone: landing?.polygon,
+        nextTwoBalls: runout.steps.slice(0, 2),
+        fullPlan: [firstStep, ...runout.steps],
+        stalledAtBallId: runout.stalledAtBallId,
+        computeTimeMs: nowMs() - start,
+      }
+    }
+
+    // Step 2c: directly reachable, no clean direct pot or kiss-free bank -> simplest legal hit only
     const legalHit = searchSimpleLegalHit(
       layout,
       cueBall.position,
