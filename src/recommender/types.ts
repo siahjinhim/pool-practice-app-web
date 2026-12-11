@@ -1,4 +1,4 @@
-import type { CueStrike, ObjectBallId, PocketId, Point } from '../table/model'
+import type { CueStrike, Layout, ObjectBallId, PocketId, Point } from '../table/model'
 import type { SimulationResult } from '../physics'
 
 export type RecommendationKind =
@@ -11,10 +11,17 @@ export type RecommendationKind =
 export interface LookaheadStep {
   ballId: ObjectBallId
   pocketId?: PocketId
+  strike: CueStrike
+  aimAngle: number
   cuePath: Point[]
   objectPath: Point[]
   ghostBall?: Point
   finalCuePosition?: Point
+  landingZone?: Point[]
+  layoutBefore: Layout
+  layoutAfter: Layout
+  reason: string
+  cueBallRailContacts: number
   isPot: boolean
 }
 
@@ -40,8 +47,12 @@ export interface ShotRecommendation {
   simulation?: SimulationResult
   /** Shaded landing zone polygon (metres) around cue ball stopping points from perturbation sims */
   landingZone?: Point[]
-  /** Rough simulated position plan for up to the next two balls */
+  /** Rough simulated position plan for the next two balls (used for clean table overlay) */
   nextTwoBalls?: LookaheadStep[]
+  /** Full step-by-step run-out plan starting at Shot 1 and extending through all remaining balls on the table */
+  fullPlan?: LookaheadStep[]
+  /** If the run-out plan could not continue past a later ball, the ball ID where it stalled */
+  stalledAtBallId?: ObjectBallId | null
   /** Wall-clock compute time in ms (for diagnostics) */
   computeTimeMs: number
 }

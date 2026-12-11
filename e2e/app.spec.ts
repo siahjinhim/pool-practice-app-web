@@ -46,6 +46,18 @@ test.describe('Pool Practice App — End-to-End User Flows', () => {
     await expect(page.getByTestId('power-text')).toContainText('/10')
     await expect(page.getByTestId('rec-reason')).not.toBeEmpty()
 
+    // Step through planned Shot 2 on the Run-Out Plan card, then advance via "Made it (as planned)"
+    await expect(page.getByTestId('runout-stepper')).toBeVisible()
+    await page.getByTestId('plan-next-btn').click()
+    await expect(page.getByTestId('preview-step-banner')).toBeVisible()
+    await expect(page.getByTestId('rec-headline')).toContainText('2-ball')
+    await page.getByTestId('back-to-shot1-btn').click()
+    await expect(page.getByTestId('rec-headline')).toContainText('1-ball')
+
+    await page.getByTestId('made-as-planned-btn').click()
+    await expect(page.getByTestId('ball-1')).toHaveCount(0)
+    await expect(page.getByTestId('rec-headline')).toContainText('2-ball', { timeout: 10000 })
+
     // Verify no horizontal page overflow
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth - document.documentElement.clientWidth,

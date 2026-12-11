@@ -7,6 +7,7 @@ import {
   createSavedLayoutRecord,
   getCueBall,
   getLowestObjectBall,
+  getSortedObjectBalls,
   loadSavedLayouts,
   pushLayout,
   redoLayout,
@@ -21,6 +22,7 @@ import {
   type SavedLayout,
 } from '../table'
 import { recommendShotAsync } from './client'
+import { pocketLabel } from './geometry'
 import { ShotOverlay } from './ShotOverlay'
 import type { ShotRecommendation } from './types'
 
@@ -48,6 +50,8 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
   const [history, setHistory] = useState(() => createLayoutHistory(DEFAULT_SHOT_LAYOUT))
   const [selectedBallId, setSelectedBallId] = useState<BallId | null>(null)
   const [recommendation, setRecommendation] = useState<ShotRecommendation | null>(null)
+  const [activeStepIndex, setActiveStepIndex] = useState(0)
+  const [adjustPrompt, setAdjustPrompt] = useState<string | null>(null)
   const [isSearching, setIsSearching] = useState(false)
   const [searchError, setSearchError] = useState<string | null>(null)
   const [savedLayouts, setSavedLayouts] = useState<SavedLayout[]>(() => loadSavedLayouts())
@@ -60,12 +64,23 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
   const layout = history.present
   const cueBall = getCueBall(layout)
   const lowestBall = getLowestObjectBall(layout)
+  const totalObjectBalls = getSortedObjectBalls(layout).length
+
+  const fullPlan = recommendation?.fullPlan ?? []
+  const clampedStepIdx = fullPlan.length > 0 ? Math.min(activeStepIndex, fullPlan.length - 1) : 0
+  const activePlanStep = fullPlan.length > 0 ? (fullPlan[clampedStepIdx] ?? null) : null
+  const isPreviewingFutureShot = activePlanStep !== null && clampedStepIdx > 0
+
+  // Table displays the real editable layout on Shot 1, or the simulated pre-shot layout when previewing Shot 2+
+  const displayedLayout = isPreviewingFutureShot ? activePlanStep.layoutBefore : layout
 
   // Accept layout pushed in from a Drill or Photo Tracer
   useEffect(() => {
     if (externalLayout && externalLayoutVersion > 0) {
       setHistory((prev) => pushLayout(prev, externalLayout))
       setRecommendation(null)
+      setActiveStepIndex(0)
+      setAdjustPrompt(null)
       setSearchError(null)
     }
   }, [externalLayout, externalLayoutVersion])
@@ -73,12 +88,14 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
   const commitLayout = (next: Layout) => {
     setHistory((prev) => pushLayout(prev, next))
     setRecommendation(null)
+    setActiveStepIndex(0)
     setSearchError(null)
   }
 
   const handleLiveChange = (next: Layout) => {
     setHistory((prev) => replacePresentLayout(prev, next))
     setRecommendation(null)
+    setActiveStepIndex(0)
   }
 
   const handlePlaceBall = (id: BallId, pos: Point) => {
@@ -94,26 +111,33 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
   const handleUndo = () => {
     setHistory((prev) => undoLayout(prev))
     setRecommendation(null)
+    setActiveStepIndex(0)
+    setAdjustPrompt(null)
   }
 
   const handleRedo = () => {
     setHistory((prev) => redoLayout(prev))
     setRecommendation(null)
+    setActiveStepIndex(0)
+    setAdjustPrompt(null)
   }
 
   const handleClear = () => {
     commitLayout({ balls: [] })
     setSelectedBallId(null)
+    setAdjustPrompt(null)
   }
 
-  const handleSuggestShot = async () => {
+  const runSearchForLayout = async (targetLayout: Layout) => {
     const searchId = ++activeSearchIdRef.current
     setIsSearching(true)
     setSearchError(null)
+    setAdjustPrompt(null)
     try {
-      const rec = await recommendShotAsync(layout)
+      const rec = await recommendShotAsync(targetLayout)
       if (activeSearchIdRef.current !== searchId) return
       setRecommendation(rec)
+      setActiveStepIndex(0)
     } catch (err) {
       if (activeSearchIdRef.current !== searchId) return
       setSearchError(err instanceof Error ? err.message : 'Could not calculate shot')
@@ -122,6 +146,49 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
         setIsSearching(false)
       }
     }
+  }
+
+  const handleSuggestShot = () => {
+    void runSearchForLayout(layout)
+  }
+
+  /** User made Shot 1 as planned: advance table to simulated post-shot layout and immediately plan remaining balls */
+  const handleMadeAsPlanned = () => {
+    const firstStep = fullPlan[0]
+    if (!firstStep) return
+    const nextLayout = firstStep.layoutAfter
+    setHistory((prev) => pushLayout(prev, nextLayout))
+    setRecommendation(null)
+    setActiveStepIndex(0)
+    setSelectedBallId(null)
+    const remainingObj = getSortedObjectBalls(nextLayout)
+    if (remainingObj.length > 0 && getCueBall(nextLayout)) {
+      void runSearchForLayout(nextLayout)
+    } else {
+      setAdjustPrompt('Rack cleared! Press Undo to replay or place new balls.')
+    }
+  }
+
+  /** User made Shot 1, but cue ball stopped somewhere else: remove potted ball and let user drag cue ball */
+  const handleMadeMoveCueBall = () => {
+    const targetId = recommendation?.targetBallId
+    if (targetId === null || targetId === undefined) return
+    const nextLayout = removeBall(layout, targetId)
+    setHistory((prev) => pushLayout(prev, nextLayout))
+    setRecommendation(null)
+    setActiveStepIndex(0)
+    setSelectedBallId('cue')
+    setAdjustPrompt(
+      `${targetId}-ball removed! Drag the cue ball to where it actually stopped, then press Suggest a shot.`,
+    )
+  }
+
+  /** User missed Shot 1 (or balls scattered): clear overlay so they can move balls to real spots and recalculate */
+  const handleMissedAdjustTable = () => {
+    setRecommendation(null)
+    setActiveStepIndex(0)
+    setSelectedBallId('cue')
+    setAdjustPrompt('Drag the cue ball (and any object balls that moved) to their real spots, then press Suggest a shot.')
   }
 
   const handleSaveCurrentLayout = (e: React.FormEvent) => {
@@ -136,6 +203,7 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
 
   const handleLoadSavedLayout = (saved: SavedLayout) => {
     commitLayout(saved.layout)
+    setAdjustPrompt(null)
     setShowSavedPanel(false)
   }
 
@@ -144,6 +212,12 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
     setSavedLayouts(next)
     saveSavedLayouts(next)
   }
+
+  const displayedStrike = activePlanStep ? activePlanStep.strike : recommendation?.strike
+  const displayedHeadline = activePlanStep
+    ? `Pot the ${activePlanStep.ballId}-ball into the ${activePlanStep.pocketId ? pocketLabel(activePlanStep.pocketId) : 'pocket'}`
+    : recommendation?.label
+  const displayedReason = activePlanStep ? activePlanStep.reason : recommendation?.reason
 
   return (
     <section className="shot-helper-layout" aria-label="Shot helper">
@@ -209,15 +283,41 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
           </div>
         </div>
 
+        {isPreviewingFutureShot && (
+          <div className="preview-step-banner" role="status" data-testid="preview-step-banner">
+            <span>
+              Previewing planned <strong>Shot {clampedStepIdx + 1}</strong> (assuming earlier shots
+              landed as planned).
+            </span>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setActiveStepIndex(0)}
+              data-testid="back-to-shot1-btn"
+            >
+              Back to current table
+            </button>
+          </div>
+        )}
+
+        {adjustPrompt && !isPreviewingFutureShot && (
+          <div className="alert-info" role="status" style={{ marginBottom: '0.65rem' }} data-testid="adjust-prompt">
+            {adjustPrompt}
+          </div>
+        )}
+
         <PoolTable
-          layout={layout}
+          layout={displayedLayout}
           svgRef={tableSvgRef}
+          readOnly={isPreviewingFutureShot}
           onChangeLive={handleLiveChange}
           onCommit={commitLayout}
           onRemoveBall={handleRemoveBall}
-          selectedBallId={selectedBallId}
+          selectedBallId={isPreviewingFutureShot ? null : selectedBallId}
           onSelectBall={setSelectedBallId}
-          underlay={<ShotOverlay recommendation={recommendation} />}
+          underlay={
+            <ShotOverlay recommendation={recommendation} activeStepIndex={clampedStepIdx} />
+          }
           ariaLabel="Shot helper 9-foot pool table"
         />
 
@@ -227,6 +327,7 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
             tableSvgRef={tableSvgRef}
             onPlaceBall={handlePlaceBall}
             onRemoveBall={handleRemoveBall}
+            disabled={isPreviewingFutureShot}
           />
           <p className="helper-hint">
             Drag or tap balls to place them. Drag a ball off the table or tap it in the tray to
@@ -305,8 +406,8 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
               </p>
               <p className="muted-text">
                 9-ball and 10-ball rules: the lowest-numbered ball on the table is always played
-                first. If you miss your planned position, drag the cue ball to where it landed and
-                ask again.
+                first. The app plans ahead across all remaining balls so you can step through the
+                run-out before shooting.
               </p>
             </div>
           )}
@@ -314,43 +415,139 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
           {isSearching && (
             <div className="loading-state" role="status">
               <p>Running physics simulation…</p>
-              <p className="muted-text">Checking pockets, throw, spin, scratch risk, and next-ball position.</p>
+              <p className="muted-text">
+                Checking pockets, throw, spin, scratch risk, and full-table run-out sequence.
+              </p>
             </div>
           )}
 
           {recommendation && !isSearching && (
             <div className="recommendation-body">
+              {/* Full-table run-out card stepper (Shot 1 .. Shot N) */}
+              {fullPlan.length > 1 && (
+                <div className="runout-stepper" data-testid="runout-stepper">
+                  <div className="runout-stepper-top">
+                    <span className="runout-counter" data-testid="runout-counter">
+                      Shot {clampedStepIdx + 1} of {fullPlan.length}
+                      {totalObjectBalls > fullPlan.length
+                        ? ` (${totalObjectBalls} balls on table)`
+                        : ' (full run-out)'}
+                    </span>
+                    <div className="toolbar-group">
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        disabled={clampedStepIdx === 0}
+                        onClick={() => setActiveStepIndex((i) => Math.max(0, i - 1))}
+                        data-testid="plan-prev-btn"
+                      >
+                        ← Prev
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={clampedStepIdx >= fullPlan.length - 1}
+                        onClick={() =>
+                          setActiveStepIndex((i) => Math.min(fullPlan.length - 1, i + 1))
+                        }
+                        data-testid="plan-next-btn"
+                      >
+                        Next →
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="runout-pills" role="tablist" aria-label="Planned shots">
+                    {fullPlan.map((step, idx) => (
+                      <button
+                        key={`pill-${step.ballId}-${idx}`}
+                        type="button"
+                        role="tab"
+                        aria-selected={idx === clampedStepIdx}
+                        className={`runout-pill ${idx === clampedStepIdx ? 'active' : ''}`}
+                        onClick={() => setActiveStepIndex(idx)}
+                        data-testid={`plan-pill-${idx}`}
+                      >
+                        {step.ballId}
+                      </button>
+                    ))}
+                    {recommendation.stalledAtBallId !== null &&
+                      recommendation.stalledAtBallId !== undefined && (
+                        <span
+                          className="runout-pill stalled"
+                          title={`No clean direct pot found when reaching the ${recommendation.stalledAtBallId}-ball`}
+                          data-testid="plan-stalled-pill"
+                        >
+                          {recommendation.stalledAtBallId} ⚠
+                        </span>
+                      )}
+                  </div>
+                </div>
+              )}
+
               <div className={`rec-badge rec-badge-${recommendation.kind}`} data-testid="rec-kind">
-                {recommendation.kind === 'direct-pot' && 'Recommended pot'}
-                {recommendation.kind === 'kick-1-rail' && '1-rail kick (approximate)'}
-                {recommendation.kind === 'kick-2-rail' && '2-rail kick (approximate)'}
-                {recommendation.kind === 'legal-hit-only' && 'Legal hit only'}
-                {recommendation.kind === 'no-shot' && 'No shot found'}
+                {isPreviewingFutureShot
+                  ? `Planned Shot ${clampedStepIdx + 1}`
+                  : recommendation.kind === 'direct-pot'
+                    ? 'Recommended pot'
+                    : recommendation.kind === 'kick-1-rail'
+                      ? '1-rail kick (approximate)'
+                      : recommendation.kind === 'kick-2-rail'
+                        ? '2-rail kick (approximate)'
+                        : recommendation.kind === 'legal-hit-only'
+                          ? 'Legal hit only'
+                          : 'No shot found'}
               </div>
 
               <h3 className="rec-headline" data-testid="rec-headline">
-                {recommendation.label}
+                {displayedHeadline}
               </h3>
 
               <p className="rec-reason" data-testid="rec-reason">
-                {recommendation.reason}
+                {displayedReason}
               </p>
 
-              {recommendation.strike && (
-                <SpinPowerDisplay strike={recommendation.strike} />
-              )}
+              {displayedStrike && <SpinPowerDisplay strike={displayedStrike} />}
 
-              {recommendation.nextTwoBalls && recommendation.nextTwoBalls.length > 0 && (
-                <div className="lookahead-summary" data-testid="lookahead-summary">
-                  <h4>Next-ball plan (faded on table)</h4>
-                  <ul>
-                    {recommendation.nextTwoBalls.map((step, i) => (
-                      <li key={`${step.ballId}-${i}`}>
-                        Then play the <strong>{step.ballId}-ball</strong>
-                        {step.pocketId ? ` (${step.pocketId.replace('-', ' ')})` : ''}
-                      </li>
-                    ))}
-                  </ul>
+              {recommendation.stalledAtBallId !== null &&
+                recommendation.stalledAtBallId !== undefined && (
+                  <p className="alert-warn" data-testid="stalled-warning">
+                    Run-out warning: no clean direct pot was found once reaching the{' '}
+                    <strong>{recommendation.stalledAtBallId}-ball</strong>. Watch your speed and
+                    angle earlier in the sequence.
+                  </p>
+                )}
+
+              {/* Post-shot progression buttons (after you try Shot 1 on the real table) */}
+              {recommendation.kind === 'direct-pot' && fullPlan.length > 0 && (
+                <div className="after-shot-box" data-testid="after-shot-box">
+                  <h4>After you shoot Shot 1</h4>
+                  <div className="after-shot-actions">
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={handleMadeAsPlanned}
+                      data-testid="made-as-planned-btn"
+                    >
+                      ✓ Made it (as planned)
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={handleMadeMoveCueBall}
+                      data-testid="made-move-cue-btn"
+                    >
+                      ✓ Made it (move cue ball)
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={handleMissedAdjustTable}
+                      data-testid="missed-adjust-btn"
+                    >
+                      ✗ Missed / adjust
+                    </button>
+                  </div>
                 </div>
               )}
 

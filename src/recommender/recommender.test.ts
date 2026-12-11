@@ -248,4 +248,34 @@ describe('Section 4.5 Shot Recommender Tests', () => {
     expect(rec.simulation).toBeUndefined()
     expect(rec.label.toLowerCase()).toContain('no valid kick')
   })
+
+  it('12. Full-table lookahead plans beyond 3 balls with real strikes, paths, and post-shot layouts', () => {
+    const layout: Layout = {
+      balls: [
+        { id: 'cue', position: { x: -0.35, y: 0.1 } },
+        { id: 1, position: { x: 0.55, y: 0.3 } },
+        { id: 2, position: { x: 0.62, y: -0.32 } },
+        { id: 3, position: { x: -0.58, y: -0.32 } },
+        { id: 4, position: { x: -0.68, y: 0.34 } },
+        { id: 5, position: { x: 0.05, y: 0.32 } },
+        { id: 6, position: { x: 0.72, y: 0.1 } },
+      ],
+    }
+    const rec = recommendShot(layout)
+    expect(rec.kind).toBe('direct-pot')
+    expect(rec.fullPlan).toBeDefined()
+    expect(rec.fullPlan!.length).toBeGreaterThanOrEqual(4)
+    expect(rec.computeTimeMs).toBeLessThan(4000)
+
+    // Verify every single planned step in fullPlan has real physics strike, paths, and valid re-simulation
+    for (const step of rec.fullPlan!) {
+      expect(step.strike.power).toBeGreaterThanOrEqual(1)
+      expect(step.cuePath.length).toBeGreaterThanOrEqual(2)
+      expect(step.objectPath.length).toBeGreaterThanOrEqual(2)
+      expect(step.pocketId).toBeDefined()
+      const targetStart = step.layoutBefore.balls.find((b) => b.id === step.ballId)?.position
+      const resim = simulate(step.layoutBefore, step.strike, step.aimAngle, { recordPaths: false })
+      expect(isCleanDirectPot(resim, step.ballId, step.pocketId!, targetStart)).toBe(true)
+    }
+  })
 })

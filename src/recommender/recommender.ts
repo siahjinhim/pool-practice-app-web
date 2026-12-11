@@ -1,4 +1,5 @@
 import {
+  cloneLayout,
   getCueBall,
   getLowestObjectBall,
   getSortedObjectBalls,
@@ -9,9 +10,9 @@ import { simulate } from '../physics'
 import { buildPostShotLayout, searchDirectPots } from './directPot'
 import { canCueReachTargetDirectly, pocketLabel } from './geometry'
 import { searchOneRailKick, searchSimpleLegalHit, searchTwoRailKick } from './kicks'
-import { planNextTwoBalls } from './lookahead'
+import { planRunout } from './lookahead'
 import { buildDirectPotReason, buildKickReason, buildLegalHitReason } from './reason'
-import type { ShotRecommendation } from './types'
+import type { LookaheadStep, ShotRecommendation } from './types'
 import { computeLandingZone } from './uncertainty'
 import { SHOT_WEIGHTS } from './weights'
 
@@ -77,26 +78,48 @@ export function recommendShot(layout: Layout): ShotRecommendation {
     const directCandidates = searchDirectPots(layout, cueBall.position, lowestBall)
 
     if (directCandidates.length > 0) {
-      // Run 2-ball lookahead on top 3 candidates when there are multiple balls left
+      // Run full-table lookahead (up to all remaining balls) on the top 3 Shot-1 candidates
+      // so we avoid lines that get snookered halfway through the rack!
+      const remainingAfterFirst = Math.max(0, sortedObjs.length - 1)
       const topCandidates = directCandidates.slice(0, isLastBall ? 1 : 3)
+
+      const scoreWithRunout = (
+        baseScore: number,
+        stepsCount: number,
+        stalledAtBallId: number | null,
+      ): number => {
+        const clearedWholeTable = stalledAtBallId === null && remainingAfterFirst > 0
+        return (
+          baseScore +
+          (stepsCount >= 2 ? SHOT_WEIGHTS.lookaheadSecondBallBonus : 0) +
+          stepsCount * SHOT_WEIGHTS.lookaheadPerBallBonus +
+          (clearedWholeTable ? SHOT_WEIGHTS.lookaheadFullClearBonus : 0)
+        )
+      }
+
       let winner = topCandidates[0]!
-      let winnerLookahead = isLastBall
-        ? []
-        : planNextTwoBalls(buildPostShotLayout(layout, winner.sim), 2)
-      let bestCombinedScore =
-        winner.finalScore +
-        (winnerLookahead.length >= 2 ? SHOT_WEIGHTS.lookaheadSecondBallBonus : 0)
+      let winnerRunout = isLastBall
+        ? { steps: [] as LookaheadStep[], stalledAtBallId: null }
+        : planRunout(buildPostShotLayout(layout, winner.sim), remainingAfterFirst)
+      let bestCombinedScore = scoreWithRunout(
+        winner.finalScore,
+        winnerRunout.steps.length,
+        winnerRunout.stalledAtBallId,
+      )
 
       if (!isLastBall && topCandidates.length > 1) {
         for (let i = 1; i < topCandidates.length; i++) {
           const cand = topCandidates[i]!
-          const plan = planNextTwoBalls(buildPostShotLayout(layout, cand.sim), 2)
-          const combined =
-            cand.finalScore + (plan.length >= 2 ? SHOT_WEIGHTS.lookaheadSecondBallBonus : 0)
+          const runout = planRunout(buildPostShotLayout(layout, cand.sim), remainingAfterFirst)
+          const combined = scoreWithRunout(
+            cand.finalScore,
+            runout.steps.length,
+            runout.stalledAtBallId,
+          )
           if (combined < bestCombinedScore) {
             bestCombinedScore = combined
             winner = cand
-            winnerLookahead = plan
+            winnerRunout = runout
           }
         }
       }
@@ -111,21 +134,42 @@ export function recommendShot(layout: Layout): ShotRecommendation {
         ? computeLandingZone(layout, winner.strike, winner.aimAngle, cueStop)
         : undefined
 
-      const avoidedScratch = directCandidates.some((c) => c.scratchRiskCount > 0) && winner.scratchRiskCount === 0
+      const avoidedScratch =
+        directCandidates.some((c) => c.scratchRiskCount > 0) && winner.scratchRiskCount === 0
+      const mainReason = buildDirectPotReason({
+        targetBallId: lowestBall.id,
+        pocketId: winner.pocketGeom.pocket.id,
+        nextBallId,
+        hasNextDirectPot: winner.hasNextDirectPot,
+        cueRailContacts: fullSim.cueBallRailContacts,
+        strike: winner.strike,
+        isLastBall,
+        avoidedScratch,
+      })
+
+      const firstStep: LookaheadStep = {
+        ballId: lowestBall.id,
+        pocketId: winner.pocketGeom.pocket.id,
+        strike: winner.strike,
+        aimAngle: winner.aimAngle,
+        cuePath: fullSim.paths['cue'] ?? [],
+        objectPath: fullSim.paths[String(lowestBall.id)] ?? [],
+        ghostBall: winner.pocketGeom.ghostBall,
+        finalCuePosition: cueStop,
+        landingZone: landing?.polygon,
+        layoutBefore: cloneLayout(layout),
+        layoutAfter: buildPostShotLayout(layout, fullSim),
+        reason: mainReason,
+        cueBallRailContacts: fullSim.cueBallRailContacts,
+        isPot: true,
+      }
+
+      const fullPlan: LookaheadStep[] = [firstStep, ...winnerRunout.steps]
 
       return {
         kind: 'direct-pot',
         label: `Pot the ${lowestBall.id}-ball into the ${pocketLabel(winner.pocketGeom.pocket.id)}`,
-        reason: buildDirectPotReason({
-          targetBallId: lowestBall.id,
-          pocketId: winner.pocketGeom.pocket.id,
-          nextBallId,
-          hasNextDirectPot: winner.hasNextDirectPot,
-          cueRailContacts: fullSim.cueBallRailContacts,
-          strike: winner.strike,
-          isLastBall,
-          avoidedScratch,
-        }),
+        reason: mainReason,
         isApproximate: true,
         targetBallId: lowestBall.id,
         targetPocketId: winner.pocketGeom.pocket.id,
@@ -134,7 +178,9 @@ export function recommendShot(layout: Layout): ShotRecommendation {
         ghostBall: winner.pocketGeom.ghostBall,
         simulation: fullSim,
         landingZone: landing?.polygon,
-        nextTwoBalls: winnerLookahead,
+        nextTwoBalls: winnerRunout.steps.slice(0, 2),
+        fullPlan,
+        stalledAtBallId: winnerRunout.stalledAtBallId,
         computeTimeMs: nowMs() - start,
       }
     }

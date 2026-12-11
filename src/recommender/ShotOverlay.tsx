@@ -13,83 +13,106 @@ function pointsToSvgPolyline(points: readonly Point[]): string {
 
 export interface ShotOverlayProps {
   recommendation: ShotRecommendation | null
+  /** Which shot in fullPlan is currently being viewed (0 = current Shot 1, 1 = planned Shot 2, etc.) */
+  activeStepIndex?: number
 }
 
 /**
  * Renders physics-simulated shot paths on top of the cloth (under the balls):
- * - Next-two-ball rough plan (visually lighter)
+ * - Next-two-ball rough plan after the active step (visually lighter)
  * - Shaded cue-ball landing zone
  * - Ghost ball aiming circle
  * - Object ball path to pocket
  * - Cue ball full path as a dotted line
  */
-export const ShotOverlay: React.FC<ShotOverlayProps> = ({ recommendation }) => {
-  if (!recommendation || recommendation.kind === 'no-shot' || !recommendation.simulation) {
+export const ShotOverlay: React.FC<ShotOverlayProps> = ({
+  recommendation,
+  activeStepIndex = 0,
+}) => {
+  if (!recommendation || recommendation.kind === 'no-shot') {
     return null
   }
 
+  const fullPlan = recommendation.fullPlan
+  const activeStep =
+    fullPlan && fullPlan.length > 0
+      ? (fullPlan[Math.min(activeStepIndex, fullPlan.length - 1)] ?? null)
+      : null
+
   const sim = recommendation.simulation
-  const cuePath = sim.paths['cue'] ?? []
-  const objPath =
-    recommendation.targetBallId !== null
-      ? (sim.paths[String(recommendation.targetBallId)] ?? [])
+  if (!activeStep && !sim) return null
+
+  const cuePath = activeStep ? activeStep.cuePath : (sim?.paths['cue'] ?? [])
+  const objPath = activeStep
+    ? activeStep.objectPath
+    : recommendation.targetBallId !== null
+      ? (sim?.paths[String(recommendation.targetBallId)] ?? [])
       : []
 
+  const ghostBall = activeStep ? activeStep.ghostBall : recommendation.ghostBall
+  const landingZone = activeStep ? activeStep.landingZone : recommendation.landingZone
+  const cueStopPt = activeStep ? activeStep.finalCuePosition : sim?.finalPositions['cue']
+
+  // Show up to the next 2 balls AFTER the currently viewed shot as visually lighter lines
+  const followUps =
+    fullPlan && fullPlan.length > 0
+      ? fullPlan.slice(activeStepIndex + 1, activeStepIndex + 3)
+      : (recommendation.nextTwoBalls ?? []).slice(0, 2)
+
   const ballR = BALL_RADIUS * SVG_SCALE
-  const ghostSvg = recommendation.ghostBall ? tableToSvg(recommendation.ghostBall) : null
-  const cueStop = sim.finalPositions['cue'] ? tableToSvg(sim.finalPositions['cue']) : null
+  const ghostSvg = ghostBall ? tableToSvg(ghostBall) : null
+  const cueStop = cueStopPt ? tableToSvg(cueStopPt) : null
 
   return (
     <g className="shot-overlay" pointerEvents="none" data-testid="shot-overlay">
       {/* 1. Rough position plan for next two balls — visually lighter than main shot */}
-      {recommendation.nextTwoBalls &&
-        recommendation.nextTwoBalls.map((step, idx) => {
-          const opacity = idx === 0 ? 0.42 : 0.25
-          return (
-            <g key={`lookahead-${step.ballId}-${idx}`} opacity={opacity} data-testid={`lookahead-${idx}`}>
-              {step.objectPath.length >= 2 && (
-                <polyline
-                  points={pointsToSvgPolyline(step.objectPath)}
+      {followUps.map((step, idx) => {
+        const opacity = idx === 0 ? 0.42 : 0.25
+        return (
+          <g key={`lookahead-${step.ballId}-${idx}`} opacity={opacity} data-testid={`lookahead-${idx}`}>
+            {step.objectPath.length >= 2 && (
+              <polyline
+                points={pointsToSvgPolyline(step.objectPath)}
+                fill="none"
+                stroke="#fde047"
+                strokeWidth={6}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            )}
+            {step.cuePath.length >= 2 && (
+              <polyline
+                points={pointsToSvgPolyline(step.cuePath)}
+                fill="none"
+                stroke="#e2e8f0"
+                strokeWidth={5}
+                strokeDasharray="10 14"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            )}
+            {step.ghostBall && (() => {
+              const g = tableToSvg(step.ghostBall)
+              return (
+                <circle
+                  cx={g.x}
+                  cy={g.y}
+                  r={ballR}
                   fill="none"
-                  stroke="#fde047"
-                  strokeWidth={6}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
+                  stroke="#f8fafc"
+                  strokeWidth={3}
+                  strokeDasharray="8 8"
                 />
-              )}
-              {step.cuePath.length >= 2 && (
-                <polyline
-                  points={pointsToSvgPolyline(step.cuePath)}
-                  fill="none"
-                  stroke="#e2e8f0"
-                  strokeWidth={5}
-                  strokeDasharray="10 14"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              )}
-              {step.ghostBall && (() => {
-                const g = tableToSvg(step.ghostBall)
-                return (
-                  <circle
-                    cx={g.x}
-                    cy={g.y}
-                    r={ballR}
-                    fill="none"
-                    stroke="#f8fafc"
-                    strokeWidth={3}
-                    strokeDasharray="8 8"
-                  />
-                )
-              })()}
-            </g>
-          )
-        })}
+              )
+            })()}
+          </g>
+        )
+      })}
 
       {/* 2. Shaded landing area showing roughly where the cue ball will stop */}
-      {recommendation.landingZone && recommendation.landingZone.length >= 3 && (
+      {landingZone && landingZone.length >= 3 && (
         <polygon
-          points={pointsToSvgPolyline(recommendation.landingZone)}
+          points={pointsToSvgPolyline(landingZone)}
           fill="rgba(56, 189, 248, 0.22)"
           stroke="rgba(125, 211, 252, 0.72)"
           strokeWidth={4}
