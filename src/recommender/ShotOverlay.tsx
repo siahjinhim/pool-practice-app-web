@@ -1,6 +1,6 @@
 import React from 'react'
-import { BALL_RADIUS, SVG_SCALE, tableToSvg, type Point } from '../table'
-import type { ShotRecommendation } from './types'
+import { BALL_RADIUS, SVG_SCALE, getCueBall, tableToSvg, type Point } from '../table'
+import type { LookaheadStep, ShotRecommendation } from './types'
 
 function pointsToSvgPolyline(points: readonly Point[]): string {
   return points
@@ -15,6 +15,8 @@ export interface ShotOverlayProps {
   recommendation: ShotRecommendation | null
   /** Which shot in fullPlan is currently being viewed (0 = current Shot 1, 1 = planned Shot 2, etc.) */
   activeStepIndex?: number
+  /** Optional override plan (used when toggling between Plan 1 and Plan 2) */
+  planOverride?: LookaheadStep[] | null
 }
 
 /**
@@ -28,12 +30,13 @@ export interface ShotOverlayProps {
 export const ShotOverlay: React.FC<ShotOverlayProps> = ({
   recommendation,
   activeStepIndex = 0,
+  planOverride = null,
 }) => {
   if (!recommendation || recommendation.kind === 'no-shot') {
     return null
   }
 
-  const fullPlan = recommendation.fullPlan
+  const fullPlan = planOverride && planOverride.length > 0 ? planOverride : recommendation.fullPlan
   const activeStep =
     fullPlan && fullPlan.length > 0
       ? (fullPlan[Math.min(activeStepIndex, fullPlan.length - 1)] ?? null)
@@ -62,10 +65,12 @@ export const ShotOverlay: React.FC<ShotOverlayProps> = ({
   const ballR = BALL_RADIUS * SVG_SCALE
   const ghostSvg = ghostBall ? tableToSvg(ghostBall) : null
   const cueStop = cueStopPt ? tableToSvg(cueStopPt) : null
-  const bihCueSvg =
-    recommendation.isBallInHand && activeStepIndex === 0 && recommendation.recommendedCuePosition
-      ? tableToSvg(recommendation.recommendedCuePosition)
+  const bihCuePos =
+    recommendation.isBallInHand && activeStepIndex === 0
+      ? (activeStep ? getCueBall(activeStep.layoutBefore)?.position : undefined) ??
+        recommendation.recommendedCuePosition
       : null
+  const bihCueSvg = bihCuePos ? tableToSvg(bihCuePos) : null
 
   return (
     <g className="shot-overlay" pointerEvents="none" data-testid="shot-overlay">

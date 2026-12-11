@@ -5,6 +5,7 @@ import {
   SpinPowerDisplay,
   createLayoutHistory,
   createSavedLayoutRecord,
+  describeSpin,
   getCueBall,
   getLowestObjectBall,
   getSortedObjectBalls,
@@ -51,6 +52,7 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
   const [selectedBallId, setSelectedBallId] = useState<BallId | null>(null)
   const [ballInHand, setBallInHand] = useState(false)
   const [recommendation, setRecommendation] = useState<ShotRecommendation | null>(null)
+  const [planChoice, setPlanChoice] = useState<'primary' | 'alternative'>('primary')
   const [activeStepIndex, setActiveStepIndex] = useState(0)
   const [adjustPrompt, setAdjustPrompt] = useState<string | null>(null)
   const [isSearching, setIsSearching] = useState(false)
@@ -67,12 +69,30 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
   const lowestBall = getLowestObjectBall(layout)
   const totalObjectBalls = getSortedObjectBalls(layout).length
 
-  const fullPlan = recommendation?.fullPlan ?? []
+  const primaryFullPlan = recommendation?.fullPlan ?? []
+  const altPlan = recommendation?.alternativePlan ?? null
+  const hasAlternativePlan = Boolean(altPlan && altPlan.fullPlan.length > 0)
+  const useAltPlan = planChoice === 'alternative' && hasAlternativePlan
+  const fullPlan = useAltPlan ? altPlan!.fullPlan : primaryFullPlan
+  const activeStalledBallId = useAltPlan
+    ? (altPlan!.stalledAtBallId ?? null)
+    : (recommendation?.stalledAtBallId ?? null)
+
   const clampedStepIdx = fullPlan.length > 0 ? Math.min(activeStepIndex, fullPlan.length - 1) : 0
   const activePlanStep = fullPlan.length > 0 ? (fullPlan[clampedStepIdx] ?? null) : null
   const isPreviewingFutureShot = activePlanStep !== null && clampedStepIdx > 0
   const isPreviewingBallInHand =
     activePlanStep !== null && clampedStepIdx === 0 && Boolean(recommendation?.isBallInHand)
+  const totalPlanRails = fullPlan.reduce((sum, step) => sum + step.cueBallRailContacts, 0)
+
+  const primaryFirstStep = primaryFullPlan[0]
+  const primarySummary = primaryFirstStep
+    ? `${describeSpin(primaryFirstStep.strike.tipsRight, primaryFirstStep.strike.tipsHigh)}, ${
+        primaryFirstStep.cueBallRailContacts === 0
+          ? 'no rails'
+          : `${primaryFirstStep.cueBallRailContacts} rail${primaryFirstStep.cueBallRailContacts > 1 ? 's' : ''}`
+      }`
+    : ''
 
   // Table displays the real editable layout on normal Shot 1, or the simulated layout when previewing Shot 2+ or a Ball-in-Hand suggestion
   const displayedLayout =
@@ -83,6 +103,7 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
     if (externalLayout && externalLayoutVersion > 0) {
       setHistory((prev) => pushLayout(prev, externalLayout))
       setRecommendation(null)
+      setPlanChoice('primary')
       setActiveStepIndex(0)
       setAdjustPrompt(null)
       setSearchError(null)
@@ -92,6 +113,7 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
   const commitLayout = (next: Layout) => {
     setHistory((prev) => pushLayout(prev, next))
     setRecommendation(null)
+    setPlanChoice('primary')
     setActiveStepIndex(0)
     setSearchError(null)
   }
@@ -99,6 +121,7 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
   const handleLiveChange = (next: Layout) => {
     setHistory((prev) => replacePresentLayout(prev, next))
     setRecommendation(null)
+    setPlanChoice('primary')
     setActiveStepIndex(0)
   }
 
@@ -115,6 +138,7 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
   const handleUndo = () => {
     setHistory((prev) => undoLayout(prev))
     setRecommendation(null)
+    setPlanChoice('primary')
     setActiveStepIndex(0)
     setAdjustPrompt(null)
   }
@@ -122,6 +146,7 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
   const handleRedo = () => {
     setHistory((prev) => redoLayout(prev))
     setRecommendation(null)
+    setPlanChoice('primary')
     setActiveStepIndex(0)
     setAdjustPrompt(null)
   }
@@ -141,6 +166,7 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
       const rec = await recommendShotAsync(targetLayout, { ballInHand: useBallInHand })
       if (activeSearchIdRef.current !== searchId) return
       setRecommendation(rec)
+      setPlanChoice('primary')
       setActiveStepIndex(0)
     } catch (err) {
       if (activeSearchIdRef.current !== searchId) return
@@ -159,17 +185,20 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
   const handleToggleBallInHand = () => {
     setBallInHand((prev) => !prev)
     setRecommendation(null)
+    setPlanChoice('primary')
     setActiveStepIndex(0)
     setAdjustPrompt(null)
   }
 
   const handleLockCueBallHere = () => {
-    const pos = recommendation?.recommendedCuePosition
+    const activeFirstCue = fullPlan[0] ? getCueBall(fullPlan[0].layoutBefore)?.position : undefined
+    const pos = activeFirstCue ?? recommendation?.recommendedCuePosition
     if (!pos) return
     const nextLayout = upsertBall(layout, 'cue', pos)
     setHistory((prev) => pushLayout(prev, nextLayout))
     setBallInHand(false)
     setRecommendation(null)
+    setPlanChoice('primary')
     setActiveStepIndex(0)
     setSelectedBallId('cue')
     setAdjustPrompt('Cue ball placed! You can fine-tune its position or press Suggest a shot.')
@@ -183,6 +212,7 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
     setHistory((prev) => pushLayout(prev, nextLayout))
     setBallInHand(false)
     setRecommendation(null)
+    setPlanChoice('primary')
     setActiveStepIndex(0)
     setSelectedBallId(null)
     const remainingObj = getSortedObjectBalls(nextLayout)
@@ -247,9 +277,9 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
 
   const displayedStrike = activePlanStep ? activePlanStep.strike : recommendation?.strike
   const displayedHeadline = activePlanStep
-    ? clampedStepIdx === 0 && recommendation?.label
+    ? clampedStepIdx === 0 && !useAltPlan && recommendation?.label
       ? recommendation.label
-      : `Pot the ${activePlanStep.ballId}-ball into the ${activePlanStep.pocketId ? pocketLabel(activePlanStep.pocketId) : 'pocket'}`
+      : `${clampedStepIdx === 0 && recommendation?.isBallInHand ? 'Ball in hand: pot' : 'Pot'} the ${activePlanStep.ballId}-ball into the ${activePlanStep.pocketId ? pocketLabel(activePlanStep.pocketId) : 'pocket'}`
     : recommendation?.label
   const displayedReason = activePlanStep ? activePlanStep.reason : recommendation?.reason
 
@@ -366,7 +396,11 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
           selectedBallId={isPreviewingFutureShot ? null : selectedBallId}
           onSelectBall={setSelectedBallId}
           underlay={
-            <ShotOverlay recommendation={recommendation} activeStepIndex={clampedStepIdx} />
+            <ShotOverlay
+              recommendation={recommendation}
+              activeStepIndex={clampedStepIdx}
+              planOverride={useAltPlan ? fullPlan : null}
+            />
           }
           ariaLabel="Shot helper 9-foot pool table"
         />
@@ -473,16 +507,68 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
 
           {recommendation && !isSearching && (
             <div className="recommendation-body">
+              {/* Plan 1 (Best) vs Plan 2 (Alt) route comparison switcher */}
+              {hasAlternativePlan && altPlan && (
+                <div
+                  className="plan-variant-bar"
+                  role="group"
+                  aria-label="Compare run-out routes"
+                  data-testid="plan-variant-bar"
+                >
+                  <button
+                    type="button"
+                    className={`plan-variant-btn ${!useAltPlan ? 'active' : ''}`}
+                    aria-pressed={!useAltPlan}
+                    onClick={() => {
+                      setPlanChoice('primary')
+                      setActiveStepIndex(0)
+                    }}
+                    data-testid="plan-variant-primary"
+                  >
+                    <span className="plan-variant-title">Plan 1 (Best)</span>
+                    <span className="plan-variant-meta">
+                      {primaryFullPlan.length >= totalObjectBalls
+                        ? `Clears all ${totalObjectBalls}`
+                        : `${primaryFullPlan.length}/${totalObjectBalls} balls`}
+                      {primarySummary ? ` · ${primarySummary}` : ''}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`plan-variant-btn ${useAltPlan ? 'active' : ''}`}
+                    aria-pressed={useAltPlan}
+                    onClick={() => {
+                      setPlanChoice('alternative')
+                      setActiveStepIndex(0)
+                    }}
+                    data-testid="plan-variant-alt"
+                  >
+                    <span className="plan-variant-title">Plan 2 (Alt)</span>
+                    <span className="plan-variant-meta">
+                      {altPlan.fullPlan.length >= totalObjectBalls
+                        ? `Clears all ${totalObjectBalls}`
+                        : `${altPlan.fullPlan.length}/${totalObjectBalls} balls`}
+                      {altPlan.summary ? ` · ${altPlan.summary}` : ''}
+                    </span>
+                  </button>
+                </div>
+              )}
+
               {/* Full-table run-out card stepper (Shot 1 .. Shot N) */}
               {fullPlan.length > 1 && (
                 <div className="runout-stepper" data-testid="runout-stepper">
                   <div className="runout-stepper-top">
-                    <span className="runout-counter" data-testid="runout-counter">
-                      Shot {clampedStepIdx + 1} of {fullPlan.length}
-                      {totalObjectBalls > fullPlan.length
-                        ? ` (${totalObjectBalls} balls on table)`
-                        : ' (full run-out)'}
-                    </span>
+                    <div>
+                      <span className="runout-counter" data-testid="runout-counter">
+                        Shot {clampedStepIdx + 1} of {fullPlan.length}
+                      </span>
+                      <div className="runout-summary-badge" data-testid="runout-summary">
+                        {activeStalledBallId === null && fullPlan.length >= totalObjectBalls
+                          ? `Clears all ${totalObjectBalls} balls`
+                          : `${fullPlan.length} of ${totalObjectBalls} balls`}
+                        {` · ${totalPlanRails} cue rail${totalPlanRails === 1 ? '' : 's'} total`}
+                      </div>
+                    </div>
                     <div className="toolbar-group">
                       <button
                         type="button"
@@ -521,29 +607,32 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
                         {step.ballId}
                       </button>
                     ))}
-                    {recommendation.stalledAtBallId !== null &&
-                      recommendation.stalledAtBallId !== undefined && (
-                        <span
-                          className="runout-pill stalled"
-                          title={`No clean direct pot found when reaching the ${recommendation.stalledAtBallId}-ball`}
-                          data-testid="plan-stalled-pill"
-                        >
-                          {recommendation.stalledAtBallId} ⚠
-                        </span>
-                      )}
+                    {activeStalledBallId !== null && (
+                      <span
+                        className="runout-pill stalled"
+                        title={`No clean direct pot found when reaching the ${activeStalledBallId}-ball`}
+                        data-testid="plan-stalled-pill"
+                      >
+                        {activeStalledBallId} ⚠
+                      </span>
+                    )}
                   </div>
                 </div>
               )}
 
               <div className={`rec-badge rec-badge-${recommendation.kind}`} data-testid="rec-kind">
                 {isPreviewingFutureShot
-                  ? `Planned Shot ${clampedStepIdx + 1}`
+                  ? `${useAltPlan ? 'Plan 2 · ' : ''}Planned Shot ${clampedStepIdx + 1}`
                   : recommendation.isBallInHand
                     ? recommendation.kind === 'bank-1-rail'
                       ? 'Ball in hand · 1-rail bank (approx.)'
-                      : 'Ball in hand'
+                      : useAltPlan
+                        ? 'Plan 2 · Ball in hand'
+                        : 'Ball in hand'
                     : recommendation.kind === 'direct-pot'
-                      ? 'Recommended pot'
+                      ? useAltPlan
+                        ? 'Plan 2 · Alternative route'
+                        : 'Recommended pot'
                       : recommendation.kind === 'bank-1-rail'
                         ? '1-rail bank (approximate)'
                         : recommendation.kind === 'kick-1-rail'
@@ -565,14 +654,13 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
 
               {displayedStrike && <SpinPowerDisplay strike={displayedStrike} />}
 
-              {recommendation.stalledAtBallId !== null &&
-                recommendation.stalledAtBallId !== undefined && (
-                  <p className="alert-warn" data-testid="stalled-warning">
-                    Run-out warning: no clean direct pot was found once reaching the{' '}
-                    <strong>{recommendation.stalledAtBallId}-ball</strong>. Watch your speed and
-                    angle earlier in the sequence.
-                  </p>
-                )}
+              {activeStalledBallId !== null && (
+                <p className="alert-warn" data-testid="stalled-warning">
+                  Run-out warning: no clean direct pot was found once reaching the{' '}
+                  <strong>{activeStalledBallId}-ball</strong>. Watch your speed and angle earlier in
+                  the sequence.
+                </p>
+              )}
 
               {/* Post-shot progression buttons (after you try Shot 1 on the real table) */}
               {(recommendation.kind === 'direct-pot' || recommendation.kind === 'bank-1-rail') &&

@@ -349,4 +349,78 @@ describe('Section 4.5 Shot Recommender Tests', () => {
     }
     verifyRecommendationByResimulation(layoutWithCue, rec)
   })
+
+  it('16. Full 9-ball beam search run-out: plans deep through the rack fast and every step re-simulates cleanly', () => {
+    const layout: Layout = {
+      balls: [
+        { id: 'cue', position: { x: -0.65, y: 0.05 } },
+        { id: 1, position: { x: -0.15, y: 0.25 } },
+        { id: 2, position: { x: 0.35, y: 0.32 } },
+        { id: 3, position: { x: 0.72, y: 0.1 } },
+        { id: 4, position: { x: 0.55, y: -0.32 } },
+        { id: 5, position: { x: 0.05, y: -0.25 } },
+        { id: 6, position: { x: -0.45, y: -0.35 } },
+        { id: 7, position: { x: -0.82, y: -0.12 } },
+        { id: 8, position: { x: -0.4, y: 0.34 } },
+        { id: 9, position: { x: 0.85, y: 0.35 } },
+      ],
+    }
+
+    const rec = recommendShot(layout)
+    expect(rec.kind).toBe('direct-pot')
+    expect(rec.computeTimeMs).toBeLessThan(4500)
+    expect(rec.fullPlan && rec.fullPlan.length).toBeGreaterThanOrEqual(6)
+
+    // Re-simulate every single planned step in Plan 1 to guarantee 100% physics validity
+    for (const step of rec.fullPlan ?? []) {
+      const sim = simulate(step.layoutBefore, step.strike, step.aimAngle, {
+        recordPaths: false,
+        maxTimeSeconds: 12,
+      })
+      const targetStart = step.layoutBefore.balls.find((b) => b.id === step.ballId)?.position
+      expect(step.pocketId).toBeDefined()
+      expect(isCleanDirectPot(sim, step.ballId, step.pocketId!, targetStart)).toBe(true)
+    }
+
+    // If Plan 2 (alternative route) was produced, verify every step of Plan 2 as well
+    if (rec.alternativePlan) {
+      expect(rec.alternativePlan.fullPlan.length).toBeGreaterThanOrEqual(1)
+      for (const step of rec.alternativePlan.fullPlan) {
+        const sim = simulate(step.layoutBefore, step.strike, step.aimAngle, {
+          recordPaths: false,
+          maxTimeSeconds: 12,
+        })
+        const targetStart = step.layoutBefore.balls.find((b) => b.id === step.ballId)?.position
+        expect(step.pocketId).toBeDefined()
+        expect(isCleanDirectPot(sim, step.ballId, step.pocketId!, targetStart)).toBe(true)
+      }
+    }
+  })
+
+  it('17. Alternative Route (Plan 2): produces a clean runner-up route on an open multi-ball table', () => {
+    const layout: Layout = {
+      balls: [
+        { id: 'cue', position: { x: -0.35, y: 0.08 } },
+        { id: 1, position: { x: 0.45, y: 0.22 } },
+        { id: 2, position: { x: 0.35, y: -0.28 } },
+        { id: 3, position: { x: -0.5, y: -0.2 } },
+      ],
+    }
+
+    const rec = recommendShot(layout)
+    expect(rec.kind).toBe('direct-pot')
+    expect(rec.fullPlan && rec.fullPlan.length).toBe(3)
+    expect(rec.alternativePlan).toBeTruthy()
+    expect(rec.alternativePlan!.fullPlan.length).toBeGreaterThanOrEqual(2)
+
+    for (const step of rec.alternativePlan!.fullPlan) {
+      const sim = simulate(step.layoutBefore, step.strike, step.aimAngle, {
+        recordPaths: false,
+        maxTimeSeconds: 12,
+      })
+      const targetStart = step.layoutBefore.balls.find((b) => b.id === step.ballId)?.position
+      expect(step.pocketId).toBeDefined()
+      expect(isCleanDirectPot(sim, step.ballId, step.pocketId!, targetStart)).toBe(true)
+    }
+  })
 })

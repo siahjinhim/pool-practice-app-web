@@ -26,6 +26,14 @@ export interface LookaheadStep {
   isPot: boolean
 }
 
+export interface AlternativeRunout {
+  /** Short summary label, e.g. "Alternative route (draw / 1 rail)" */
+  summary: string
+  fullPlan: LookaheadStep[]
+  stalledAtBallId: ObjectBallId | null
+  totalScore: number
+}
+
 export interface ShotRecommendation {
   kind: RecommendationKind
   /** Short plain-English headline label */
@@ -54,6 +62,8 @@ export interface ShotRecommendation {
   fullPlan?: LookaheadStep[]
   /** If the run-out plan could not continue past a later ball, the ball ID where it stalled */
   stalledAtBallId?: ObjectBallId | null
+  /** Optional genuinely distinct alternative full-table route (Plan B) so players can compare lines */
+  alternativePlan?: AlternativeRunout | null
   /** True when the recommendation was computed with Ball in Hand */
   isBallInHand?: boolean
   /** Recommended cue-ball placement in metres when Ball in Hand is active */

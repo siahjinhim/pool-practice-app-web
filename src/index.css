@@ -596,6 +596,59 @@ body {
   border-radius: 10px;
 }
 
+.plan-variant-bar {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.45rem;
+  margin-bottom: 0.65rem;
+}
+
+.plan-variant-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.12rem;
+  padding: 0.45rem 0.65rem;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.plan-variant-btn:hover {
+  border-color: rgba(234, 179, 8, 0.55);
+}
+
+.plan-variant-btn.active {
+  background: rgba(234, 179, 8, 0.16);
+  border-color: var(--accent);
+}
+
+.plan-variant-title {
+  font-size: 0.82rem;
+  font-weight: 800;
+  color: var(--text);
+}
+
+.plan-variant-btn.active .plan-variant-title {
+  color: #fde047;
+}
+
+.plan-variant-meta {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  line-height: 1.25;
+}
+
+.runout-summary-badge {
+  font-size: 0.76rem;
+  color: #86efac;
+  margin-top: 0.12rem;
+}
+
 .runout-stepper-top {
   display: flex;
   flex-wrap: wrap;

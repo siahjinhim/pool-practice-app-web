@@ -1,5 +1,6 @@
 import {
   cloneLayout,
+  describeSpin,
   getCueBall,
   getLowestObjectBall,
   getSortedObjectBalls,
@@ -9,8 +10,8 @@ import {
 import { simulate } from '../physics'
 import { recommendBallInHand } from './ballInHand'
 import { searchOneRailBank } from './banks'
-import { buildPostShotLayout, searchDirectPots } from './directPot'
-import { canCueReachTargetDirectly, pocketLabel } from './geometry'
+import { buildPostShotLayout, searchDirectPots, type DirectPotCandidate } from './directPot'
+import { canCueReachTargetDirectly, dist, pocketLabel } from './geometry'
 import { searchOneRailKick, searchSimpleLegalHit, searchTwoRailKick } from './kicks'
 import { planRunout } from './lookahead'
 import {
@@ -19,7 +20,7 @@ import {
   buildKickReason,
   buildLegalHitReason,
 } from './reason'
-import type { LookaheadStep, RecommendOptions, ShotRecommendation } from './types'
+import type { AlternativeRunout, LookaheadStep, RecommendOptions, ShotRecommendation } from './types'
 import { computeLandingZone } from './uncertainty'
 import { SHOT_WEIGHTS } from './weights'
 
@@ -93,109 +94,146 @@ export function recommendShot(
     const directCandidates = searchDirectPots(layout, cueBall.position, lowestBall)
 
     if (directCandidates.length > 0) {
-      // Run full-table lookahead (up to all remaining balls) on the top 3 Shot-1 candidates
-      // so we avoid lines that get snookered halfway through the rack!
+      // Pick up to 3 spatially diverse Shot-1 finalists (different pockets or cue stops >= 15 cm apart)
+      // so beam search compares genuinely different routes (e.g. follow vs draw vs 1-rail)!
       const remainingAfterFirst = Math.max(0, sortedObjs.length - 1)
-      const topCandidates = directCandidates.slice(0, isLastBall ? 1 : 3)
+      const topCandidates: DirectPotCandidate[] = []
+      const maxFinalists = isLastBall ? 1 : 3
+      for (const c of directCandidates) {
+        if (topCandidates.length >= maxFinalists) break
+        const cStop = c.sim.finalPositions['cue']
+        const isDistinct =
+          topCandidates.length === 0 ||
+          topCandidates.every((prev) => {
+            const pStop = prev.sim.finalPositions['cue']
+            if (prev.pocketGeom.pocket.id !== c.pocketGeom.pocket.id) return true
+            if (!cStop || !pStop) return true
+            return dist(cStop, pStop) >= 0.15
+          })
+        if (isDistinct) topCandidates.push(c)
+      }
 
       const scoreWithRunout = (
         baseScore: number,
         stepsCount: number,
         stalledAtBallId: number | null,
+        sequenceScore: number,
       ): number => {
         const clearedWholeTable = stalledAtBallId === null && remainingAfterFirst > 0
+        // Tie-break smoothly by cumulative route difficulty (scaled mildly so Shot 1 safety still leads)
+        const seqContribution = stepsCount > 0 ? (sequenceScore / stepsCount) * 0.25 : 0
         return (
           baseScore +
+          seqContribution +
           (stepsCount >= 2 ? SHOT_WEIGHTS.lookaheadSecondBallBonus : 0) +
           stepsCount * SHOT_WEIGHTS.lookaheadPerBallBonus +
           (clearedWholeTable ? SHOT_WEIGHTS.lookaheadFullClearBonus : 0)
         )
       }
 
-      let winner = topCandidates[0]!
-      let winnerRunout = isLastBall
-        ? { steps: [] as LookaheadStep[], stalledAtBallId: null }
-        : planRunout(buildPostShotLayout(layout, winner.sim), remainingAfterFirst)
-      let bestCombinedScore = scoreWithRunout(
-        winner.finalScore,
-        winnerRunout.steps.length,
-        winnerRunout.stalledAtBallId,
-      )
-
-      if (!isLastBall && topCandidates.length > 1) {
-        for (let i = 1; i < topCandidates.length; i++) {
-          const cand = topCandidates[i]!
-          const runout = planRunout(buildPostShotLayout(layout, cand.sim), remainingAfterFirst)
-          const combined = scoreWithRunout(
-            cand.finalScore,
-            runout.steps.length,
-            runout.stalledAtBallId,
-          )
-          if (combined < bestCombinedScore) {
-            bestCombinedScore = combined
-            winner = cand
-            winnerRunout = runout
-          }
-        }
-      }
-
-      // Re-simulate the winning shot with full high-res paths
-      const fullSim = simulate(layout, winner.strike, winner.aimAngle, {
-        recordPaths: true,
-        maxTimeSeconds: 12,
+      const evaluated = topCandidates.map((cand) => {
+        const runout = isLastBall
+          ? { steps: [] as LookaheadStep[], stalledAtBallId: null, sequenceScore: 0 }
+          : planRunout(buildPostShotLayout(layout, cand.sim), remainingAfterFirst, {
+              beamWidth: remainingAfterFirst >= 4 ? 2 : 3,
+              budgetMs: 650,
+            })
+        const combinedScore = scoreWithRunout(
+          cand.finalScore,
+          runout.steps.length,
+          runout.stalledAtBallId,
+          runout.sequenceScore,
+        )
+        return { cand, runout, combinedScore }
       })
-      const cueStop = fullSim.finalPositions['cue']
-      const landing = cueStop
-        ? computeLandingZone(layout, winner.strike, winner.aimAngle, cueStop)
-        : undefined
+
+      evaluated.sort((a, b) => a.combinedScore - b.combinedScore)
+      const bestEntry = evaluated[0]!
+      const winner = bestEntry.cand
+      const winnerRunout = bestEntry.runout
+
+      const hydrateFirstStep = (
+        cand: DirectPotCandidate,
+        avoidedScratch: boolean,
+        computeCloud: boolean,
+      ) => {
+        const fullSim = simulate(layout, cand.strike, cand.aimAngle, {
+          recordPaths: true,
+          maxTimeSeconds: 12,
+        })
+        const cueStop = fullSim.finalPositions['cue']
+        const landing =
+          computeCloud && cueStop
+            ? computeLandingZone(layout, cand.strike, cand.aimAngle, cueStop)
+            : undefined
+        const reason = buildDirectPotReason({
+          targetBallId: lowestBall.id,
+          pocketId: cand.pocketGeom.pocket.id,
+          nextBallId,
+          hasNextDirectPot: cand.hasNextDirectPot,
+          cueRailContacts: fullSim.cueBallRailContacts,
+          strike: cand.strike,
+          isLastBall,
+          avoidedScratch,
+        })
+        const step: LookaheadStep = {
+          ballId: lowestBall.id,
+          pocketId: cand.pocketGeom.pocket.id,
+          strike: cand.strike,
+          aimAngle: cand.aimAngle,
+          cuePath: fullSim.paths['cue'] ?? [],
+          objectPath: fullSim.paths[String(lowestBall.id)] ?? [],
+          ghostBall: cand.pocketGeom.ghostBall,
+          finalCuePosition: cueStop,
+          landingZone: landing?.polygon,
+          layoutBefore: cloneLayout(layout),
+          layoutAfter: buildPostShotLayout(layout, fullSim),
+          reason,
+          cueBallRailContacts: fullSim.cueBallRailContacts,
+          isPot: true,
+        }
+        return { fullSim, landing, reason, step }
+      }
 
       const avoidedScratch =
         directCandidates.some((c) => c.scratchRiskCount > 0) && winner.scratchRiskCount === 0
-      const mainReason = buildDirectPotReason({
-        targetBallId: lowestBall.id,
-        pocketId: winner.pocketGeom.pocket.id,
-        nextBallId,
-        hasNextDirectPot: winner.hasNextDirectPot,
-        cueRailContacts: fullSim.cueBallRailContacts,
-        strike: winner.strike,
-        isLastBall,
-        avoidedScratch,
-      })
+      const mainHydrated = hydrateFirstStep(winner, avoidedScratch, true)
+      const fullPlan: LookaheadStep[] = [mainHydrated.step, ...winnerRunout.steps]
 
-      const firstStep: LookaheadStep = {
-        ballId: lowestBall.id,
-        pocketId: winner.pocketGeom.pocket.id,
-        strike: winner.strike,
-        aimAngle: winner.aimAngle,
-        cuePath: fullSim.paths['cue'] ?? [],
-        objectPath: fullSim.paths[String(lowestBall.id)] ?? [],
-        ghostBall: winner.pocketGeom.ghostBall,
-        finalCuePosition: cueStop,
-        landingZone: landing?.polygon,
-        layoutBefore: cloneLayout(layout),
-        layoutAfter: buildPostShotLayout(layout, fullSim),
-        reason: mainReason,
-        cueBallRailContacts: fullSim.cueBallRailContacts,
-        isPot: true,
+      // Build optional Plan B (Alternative route) if a genuinely distinct second candidate is reasonable
+      let alternativePlan: AlternativeRunout | null = null
+      const runnerUp = evaluated[1]
+      if (!isLastBall && runnerUp && runnerUp.cand.scratchRiskCount === 0) {
+        const altHydrated = hydrateFirstStep(runnerUp.cand, false, false)
+        const spinLabel = describeSpin(runnerUp.cand.strike.tipsRight, runnerUp.cand.strike.tipsHigh)
+        const railLabel =
+          altHydrated.fullSim.cueBallRailContacts === 0
+            ? 'no rails'
+            : `${altHydrated.fullSim.cueBallRailContacts} rail${altHydrated.fullSim.cueBallRailContacts > 1 ? 's' : ''}`
+        alternativePlan = {
+          summary: `${spinLabel}, ${railLabel}`,
+          fullPlan: [altHydrated.step, ...runnerUp.runout.steps],
+          stalledAtBallId: runnerUp.runout.stalledAtBallId,
+          totalScore: runnerUp.combinedScore,
+        }
       }
-
-      const fullPlan: LookaheadStep[] = [firstStep, ...winnerRunout.steps]
 
       return {
         kind: 'direct-pot',
         label: `Pot the ${lowestBall.id}-ball into the ${pocketLabel(winner.pocketGeom.pocket.id)}`,
-        reason: mainReason,
+        reason: mainHydrated.reason,
         isApproximate: true,
         targetBallId: lowestBall.id,
         targetPocketId: winner.pocketGeom.pocket.id,
         strike: winner.strike,
         aimAngle: winner.aimAngle,
         ghostBall: winner.pocketGeom.ghostBall,
-        simulation: fullSim,
-        landingZone: landing?.polygon,
+        simulation: mainHydrated.fullSim,
+        landingZone: mainHydrated.landing?.polygon,
         nextTwoBalls: winnerRunout.steps.slice(0, 2),
         fullPlan,
         stalledAtBallId: winnerRunout.stalledAtBallId,
+        alternativePlan,
         computeTimeMs: nowMs() - start,
       }
     }

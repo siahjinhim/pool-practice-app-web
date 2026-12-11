@@ -220,6 +220,7 @@ export function searchDirectPots(
   const sortedObj = getSortedObjectBalls(layout)
   const isLastBall = sortedObj.length === 1
   const nextBallObj = sortedObj.length > 1 ? sortedObj[1]! : null
+  const ballAfterNextObj = sortedObj.length > 2 ? sortedObj[2]! : null
 
   const pocketGeoms = findFeasiblePocketGeometries(
     cuePos,
@@ -308,7 +309,12 @@ export function searchDirectPots(
         const nextRemaining = getSortedObjectBalls(postLayout)
         const nextLowest = nextRemaining[0]
         if (nextLowest) {
-          const evalNext = evaluateNextBallPosition(cueStop, postLayout.balls, nextLowest.id)
+          const evalNext = evaluateNextBallPosition(
+            cueStop,
+            postLayout.balls,
+            nextLowest.id,
+            ballAfterNextObj ? ballAfterNextObj.id : null,
+          )
           nextBallPenalty = evalNext.penalty
           hasNextDirectPot = evalNext.hasDirectPot
 

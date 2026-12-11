@@ -46,8 +46,15 @@ test.describe('Pool Practice App — End-to-End User Flows', () => {
     await expect(page.getByTestId('power-text')).toContainText('/10')
     await expect(page.getByTestId('rec-reason')).not.toBeEmpty()
 
-    // Step through planned Shot 2 on the Run-Out Plan card, then advance via "Made it (as planned)"
+    // Step through planned Shot 2 on the Run-Out Plan card, toggle Plan 2 (Alt), then advance via "Made it (as planned)"
     await expect(page.getByTestId('runout-stepper')).toBeVisible()
+    await expect(page.getByTestId('runout-summary')).toBeVisible()
+    if ((await page.getByTestId('plan-variant-bar').count()) > 0) {
+      await page.getByTestId('plan-variant-alt').click()
+      await expect(page.getByTestId('rec-kind')).toContainText('Plan 2')
+      await expect(page.getByTestId('cue-ball-path')).toBeVisible()
+      await page.getByTestId('plan-variant-primary').click()
+    }
     await page.getByTestId('plan-next-btn').click()
     await expect(page.getByTestId('preview-step-banner')).toBeVisible()
     await expect(page.getByTestId('rec-headline')).toContainText('2-ball')

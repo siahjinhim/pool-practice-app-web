@@ -249,13 +249,15 @@ export function pocketLabel(pocketId: PocketId): string {
 }
 
 /**
- * Evaluate how good a cue ball resting position is for playing the next lowest ball.
+ * Evaluate how good a cue ball resting position is for playing the next lowest ball,
+ * optionally considering the angle needed to drift naturally toward the ball AFTER next (key-ball angle).
  * Returns a penalty score (lower is better) and whether a direct pot exists.
  */
 export function evaluateNextBallPosition(
   cueStopPos: Point,
   remainingBalls: readonly BallPlacement[],
   nextBallId: ObjectBallId,
+  ballAfterNextId?: ObjectBallId | null,
 ): { hasDirectPot: boolean; bestCutDeg: number; bestDist: number; penalty: number; bestPocketId?: PocketId } {
   const nextBall = remainingBalls.find((b) => b.id === nextBallId)
   if (!nextBall) {
@@ -286,19 +288,69 @@ export function evaluateNextBallPosition(
     }
   }
 
-  const best = pots[0]!
-  const penalty =
-    Math.pow(best.cutAngleDeg / 75, 1.5) * 26 +
-    best.cueToGhostDist * 10 +
-    best.objToPocketDist * 6 +
-    railPenalty +
-    closePenalty
+  const ballAfterNext = ballAfterNextId
+    ? remainingBalls.find((b) => b.id === ballAfterNextId)
+    : undefined
+
+  let best = pots[0]!
+  let bestPenalty = Number.POSITIVE_INFINITY
+
+  for (const pot of pots.slice(0, 2)) {
+    let keyAngleAdjustment = 0
+
+    if (ballAfterNext) {
+      // Natural cue-ball tangent direction after pocketing `nextBall` into `pot.pocket`
+      const lineOfCenters = Math.atan2(
+        nextBall.position.y - pot.ghostBall.y,
+        nextBall.position.x - pot.ghostBall.x,
+      )
+      const incoming = pot.aimAngle
+      const signedCut = normalizeAngle(incoming - lineOfCenters)
+      const toAfter = Math.atan2(
+        ballAfterNext.position.y - pot.ghostBall.y,
+        ballAfterNext.position.x - pot.ghostBall.x,
+      )
+
+      if (Math.abs(pot.cutAngleDeg) >= 7 && Math.abs(pot.cutAngleDeg) <= 38) {
+        // Tangent goes +90 deg or -90 deg from lineOfCenters depending on cut side
+        const tangentDir =
+          signedCut >= 0 ? lineOfCenters + Math.PI / 2 : lineOfCenters - Math.PI / 2
+        const alignDiffDeg = (angleDiffRad(tangentDir, toAfter) * 180) / Math.PI
+        if (alignDiffDeg < 45) {
+          // Cue ball naturally drifts toward the ball after next!
+          keyAngleAdjustment = -9 * (1 - alignDiffDeg / 45)
+        } else if (alignDiffDeg > 130) {
+          // Wrong side of the angle: natural drift heads directly away from the ball after next
+          keyAngleAdjustment = 6
+        }
+      } else if (Math.abs(pot.cutAngleDeg) < 4) {
+        // Dead-straight shot: great if ballAfterNext is along the line, slight penalty if far sideways
+        const lineAlignDeg = (angleDiffRad(lineOfCenters, toAfter) * 180) / Math.PI
+        if (lineAlignDeg > 55 && lineAlignDeg < 125) {
+          keyAngleAdjustment = 4
+        }
+      }
+    }
+
+    const p =
+      Math.pow(pot.cutAngleDeg / 75, 1.5) * 26 +
+      pot.cueToGhostDist * 10 +
+      pot.objToPocketDist * 6 +
+      railPenalty +
+      closePenalty +
+      keyAngleAdjustment
+
+    if (p < bestPenalty) {
+      bestPenalty = p
+      best = pot
+    }
+  }
 
   return {
     hasDirectPot: true,
     bestCutDeg: best.cutAngleDeg,
     bestDist: best.cueToGhostDist,
-    penalty,
+    penalty: bestPenalty,
     bestPocketId: best.pocket.id,
   }
 }
