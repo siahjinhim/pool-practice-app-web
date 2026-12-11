@@ -12,7 +12,7 @@ import {
   type PocketId,
   type PocketSpec,
   type Point,
-} from '../table'
+} from '../table/model'
 import { SEARCH_LIMITS } from './weights'
 
 export function dist(a: Point, b: Point): number {

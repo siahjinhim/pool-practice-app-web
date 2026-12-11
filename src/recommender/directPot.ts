@@ -9,7 +9,7 @@ import {
   type ObjectBallId,
   type PocketId,
   type Point,
-} from '../table'
+} from '../table/model'
 import { simulate, type SimulationResult } from '../physics'
 import {
   dist,

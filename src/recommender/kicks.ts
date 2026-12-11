@@ -6,7 +6,7 @@ import {
   type Layout,
   type ObjectBallId,
   type Point,
-} from '../table'
+} from '../table/model'
 import { simulate, type SimulationResult } from '../physics'
 import { angleDiffRad } from './geometry'
 

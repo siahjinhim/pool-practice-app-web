@@ -1,4 +1,4 @@
-import type { CueStrike, ObjectBallId, PocketId } from '../table'
+import type { CueStrike, ObjectBallId, PocketId } from '../table/model'
 import { pocketLabel } from './geometry'
 
 export interface DirectPotReasonContext {

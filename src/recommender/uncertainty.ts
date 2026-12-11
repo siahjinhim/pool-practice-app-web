@@ -1,4 +1,4 @@
-import { BALL_RADIUS, type CueStrike, type Layout, type Point } from '../table'
+import { BALL_RADIUS, type CueStrike, type Layout, type Point } from '../table/model'
 import { simulate } from '../physics'
 import { SEARCH_LIMITS } from './weights'
 

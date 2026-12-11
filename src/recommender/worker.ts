@@ -1,4 +1,4 @@
-import type { Layout } from '../table'
+import type { Layout } from '../table/model'
 import { recommendShot } from './recommender'
 import type { ShotRecommendation } from './types'
 

@@ -7,7 +7,7 @@ import {
   type Layout,
   type PocketId,
   type Point,
-} from '../table'
+} from '../table/model'
 import { Ball, State } from './vendor/ball'
 import {
   setR,

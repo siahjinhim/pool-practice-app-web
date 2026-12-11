@@ -1,4 +1,4 @@
-import type { CueStrike, ObjectBallId, PocketId, Point } from '../table'
+import type { CueStrike, ObjectBallId, PocketId, Point } from '../table/model'
 import type { SimulationResult } from '../physics'
 
 export type RecommendationKind =

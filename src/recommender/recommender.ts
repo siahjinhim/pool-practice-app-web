@@ -4,7 +4,7 @@ import {
   getSortedObjectBalls,
   type Layout,
   type Point,
-} from '../table'
+} from '../table/model'
 import { simulate } from '../physics'
 import { buildPostShotLayout, searchDirectPots } from './directPot'
 import { canCueReachTargetDirectly, pocketLabel } from './geometry'

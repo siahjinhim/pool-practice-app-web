@@ -1,4 +1,4 @@
-import { getCueBall, getSortedObjectBalls, type CueStrike, type Layout } from '../table'
+import { getCueBall, getSortedObjectBalls, type CueStrike, type Layout } from '../table/model'
 import { simulate } from '../physics'
 import { buildPostShotLayout, isCleanDirectPot } from './directPot'
 import { evaluateNextBallPosition, findFeasiblePocketGeometries } from './geometry'

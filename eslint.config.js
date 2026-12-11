@@ -43,4 +43,22 @@ export default tseslint.config(
       ],
     },
   },
+  {
+    // Worker-safe boundary: physics and headless recommender modules must import ../table/model (not ../table React barrel)
+    files: ['src/physics/**/*.ts', 'src/recommender/*.ts'],
+    ignores: ['**/*.test.ts', 'src/recommender/index.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            {
+              name: '../table',
+              message: 'Import from ../table/model so Web Workers never pull React/TSX modules in dev mode.',
+            },
+          ],
+        },
+      ],
+    },
+  },
 )
