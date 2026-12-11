@@ -313,4 +313,103 @@ describe('On-device Photo Tracing CV (auto table corners + ball detection & colo
     const detected = detectBallsInQuad(img, table!.corners, table!.suggestedViewMode, 0, false, '9ball')
     expect(detected.map((d) => d.id)).toEqual(['cue', 2, 8])
   })
+
+  it('5. Isolates neutral grey cloth inside dark cushion walls and detects ivory cue + colored balls', () => {
+    const innerCorners: [ImagePoint, ImagePoint, ImagePoint, ImagePoint] = [
+      { u: 170, v: 55 },
+      { u: 470, v: 55 },
+      { u: 580, v: 345 },
+      { u: 60, v: 345 },
+    ]
+
+    const balls: SyntheticBall[] = [
+      { id: 'cue', pos: { x: -0.35, y: 0.25 }, rgb: [244, 234, 190] }, // Warm ivory cue ball on cool grey cloth
+      { id: 3, pos: { x: 0.15, y: -0.22 }, rgb: [216, 32, 42] },
+      { id: 6, pos: { x: -0.5, y: -0.25 }, rgb: [22, 74, 58] }, // Dark forest green 6-ball
+      { id: 8, pos: { x: 0.05, y: 0.12 }, rgb: [20, 22, 26] },
+    ]
+
+    const width = 640
+    const height = 400
+    const img = renderSyntheticTablePhoto({
+      width,
+      height,
+      viewMode: 'end',
+      corners: innerCorners,
+      clothRgb: [198, 204, 211], // Neutral cool tournament grey cloth
+      balls,
+    })
+
+    // Surround the grey cloth with warm grey wood rails & grey floor (separated by dark cushion walls)
+    const dst = getCornerTargets('end')
+    const H = computeHomography(innerCorners, dst)!
+    for (let v = 0; v < height; v++) {
+      for (let u = 0; u < width; u++) {
+        const w = H[6] * u + H[7] * v + H[8]
+        if (Math.abs(w) < 1e-8) continue
+        const x = (H[0] * u + H[1] * v + H[2]) / w
+        const y = (H[3] * u + H[4] * v + H[5]) / w
+        if (Math.abs(x) <= HALF_LENGTH && Math.abs(y) <= HALF_WIDTH) continue
+        const off = (v * width + u) * 4
+        const inDarkWall =
+          Math.abs(x) <= HALF_LENGTH + 0.045 && Math.abs(y) <= HALF_WIDTH + 0.045
+        if (inDarkWall) {
+          img.data[off] = 108
+          img.data[off + 1] = 112
+          img.data[off + 2] = 118
+        } else {
+          img.data[off] = 196
+          img.data[off + 1] = 186
+          img.data[off + 2] = 172 // Warm grey wood/floor
+        }
+      }
+    }
+
+    const table = detectTableCorners(img)
+    expect(table).not.toBeNull()
+    expect(table!.suggestedViewMode).toBe('end')
+    for (let i = 0; i < 4; i++) {
+      expect(
+        Math.hypot(
+          table!.corners[i]!.u - innerCorners[i]!.u,
+          table!.corners[i]!.v - innerCorners[i]!.v,
+        ),
+      ).toBeLessThan(14)
+    }
+
+    const detected = detectBallsInQuad(img, table!.corners, table!.suggestedViewMode, 0, false, '9ball')
+    expect(detected.map((d) => d.id)).toEqual(['cue', 3, 6, 8])
+  })
+
+  it('6. Recognizes Aramith TV pink 4-ball alongside red 3-ball and orange 5-ball on green cloth', () => {
+    const innerCorners: [ImagePoint, ImagePoint, ImagePoint, ImagePoint] = [
+      { u: 165, v: 55 },
+      { u: 475, v: 55 },
+      { u: 560, v: 355 },
+      { u: 80, v: 355 },
+    ]
+
+    const balls: SyntheticBall[] = [
+      { id: 'cue', pos: { x: -0.45, y: 0.1 }, rgb: [248, 248, 242] },
+      { id: 3, pos: { x: -0.25, y: 0.3 }, rgb: [185, 24, 20] }, // Deep crimson red 3
+      { id: 4, pos: { x: 0.05, y: -0.05 }, rgb: [246, 116, 126] }, // Aramith TV pastel pink 4
+      { id: 5, pos: { x: -0.15, y: -0.28 }, rgb: [246, 108, 20] }, // Bright saturated orange 5
+    ]
+
+    const img = renderSyntheticTablePhoto({
+      width: 640,
+      height: 410,
+      viewMode: 'end',
+      corners: innerCorners,
+      clothRgb: [60, 174, 66], // Classic green cloth
+      balls,
+    })
+
+    const table = detectTableCorners(img)
+    expect(table).not.toBeNull()
+    expect(table!.suggestedViewMode).toBe('end')
+
+    const detected = detectBallsInQuad(img, table!.corners, table!.suggestedViewMode, 0, false, '9ball')
+    expect(detected.map((d) => d.id)).toEqual(['cue', 3, 4, 5])
+  })
 })

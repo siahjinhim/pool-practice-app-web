@@ -588,10 +588,10 @@ export function detectTableCorners(img: RgbaImage): DetectedTableResult | null {
   const { width: w, height: h, data } = img
   if (w < 32 || h < 32) return null
 
-  // 1. Sample central region to identify dominant pool cloth color
+  // 1. Sample central region to identify dominant pool cloth color (colored OR neutral grey)
   const hueBins = new Float64Array(36)
   const satPixels: { h: number; s: number; v: number }[] = []
-  const neutralValues: number[] = []
+  const neutralPixels: { r: number; g: number; b: number; v: number }[] = []
 
   const x0 = Math.floor(w * 0.2)
   const x1 = Math.floor(w * 0.8)
@@ -602,14 +602,17 @@ export function detectTableCorners(img: RgbaImage): DetectedTableResult | null {
   for (let y = y0; y < y1; y += sampleStep) {
     for (let x = x0; x < x1; x += sampleStep) {
       const idx = (y * w + x) * 4
-      const hsv = rgbToHsv(data[idx]!, data[idx + 1]!, data[idx + 2]!)
+      const r = data[idx]!
+      const g = data[idx + 1]!
+      const b = data[idx + 2]!
+      const hsv = rgbToHsv(r, g, b)
       if (hsv.v < 0.1) continue
       if (hsv.s >= 0.18 && hsv.v <= 0.995) {
         const bin = Math.floor(hsv.h / 10) % 36
         hueBins[bin]! += 1
         satPixels.push(hsv)
-      } else if (hsv.s < 0.18 && hsv.v <= 0.88) {
-        neutralValues.push(hsv.v)
+      } else if (hsv.s < 0.18 && hsv.v <= 0.92) {
+        neutralPixels.push({ r, g, b, v: hsv.v })
       }
     }
   }
@@ -624,10 +627,20 @@ export function detectTableCorners(img: RgbaImage): DetectedTableResult | null {
     }
   }
 
-  const isColoredCloth = satPixels.length >= 25 && bestBinScore >= 12
+  // Only treat as colored cloth if the dominant hue cluster actually outweighs neutral grey pixels
+  // (prevents colored pool balls on a grey cloth from tricking the detector into colored-cloth mode)
+  const isColoredCloth =
+    satPixels.length >= 25 &&
+    bestBinScore >= 12 &&
+    bestBinScore >= neutralPixels.length * 0.45
+
   let clothH = bestBin * 10 + 5
   let clothS = 0.5
   let clothV = 0.4
+  let neutralR = 180
+  let neutralG = 180
+  let neutralB = 180
+  let neutralRgbTol = 26
 
   if (isColoredCloth) {
     const cluster = satPixels.filter((p) => hueDist(p.h, clothH) <= 22)
@@ -635,9 +648,17 @@ export function detectTableCorners(img: RgbaImage): DetectedTableResult | null {
     clothH = circularMedianHue(cluster.map((p) => p.h))
     clothS = median(cluster.map((p) => p.s))
     clothV = median(cluster.map((p) => p.v))
-  } else if (neutralValues.length >= 25) {
+  } else if (neutralPixels.length >= 25) {
     clothS = 0.08
-    clothV = median(neutralValues)
+    clothV = median(neutralPixels.map((p) => p.v))
+    neutralR = median(neutralPixels.map((p) => p.r))
+    neutralG = median(neutralPixels.map((p) => p.g))
+    neutralB = median(neutralPixels.map((p) => p.b))
+    const devs = neutralPixels.map((p) => Math.hypot(p.r - neutralR, p.g - neutralG, p.b - neutralB))
+    const mad = median(devs)
+    // Tight RGB tolerance keeps uniform grey cloth cleanly inside the dark cushion-nose shadows
+    // without bleeding onto warmer grey wood rails or floor
+    neutralRgbTol = Math.max(20, Math.min(34, mad * 2.8 + 12))
   } else {
     return null
   }
@@ -649,7 +670,10 @@ export function detectTableCorners(img: RgbaImage): DetectedTableResult | null {
 
   for (let i = 0; i < totalPx; i++) {
     const idx = i * 4
-    const hsv = rgbToHsv(data[idx]!, data[idx + 1]!, data[idx + 2]!)
+    const r = data[idx]!
+    const g = data[idx + 1]!
+    const b = data[idx + 2]!
+    const hsv = rgbToHsv(r, g, b)
     if (isColoredCloth) {
       if (
         hsv.v >= 0.08 &&
@@ -660,7 +684,8 @@ export function detectTableCorners(img: RgbaImage): DetectedTableResult | null {
         mask[i] = 1
       }
     } else {
-      if (hsv.s <= 0.22 && Math.abs(hsv.v - clothV) <= 0.2) {
+      const dRgb = Math.hypot(r - neutralR, g - neutralG, b - neutralB)
+      if (hsv.s <= 0.16 && dRgb <= neutralRgbTol) {
         mask[i] = 1
       }
     }
@@ -759,7 +784,7 @@ export function detectTableCorners(img: RgbaImage): DetectedTableResult | null {
   const railFitted = refineQuadByRailLines(boundary, orderedInitial, w, h)
   const refined = snapEdgesToCushionNose(img, railFitted, clothH, clothV, isColoredCloth)
 
-  // 5. Estimate side vs end view from quad proportions and perspective taper
+  // 5. Estimate side vs end view using BOTH actual side-pocket cutout detection and quad geometry
   const topW = distPt(refined[0], refined[1])
   const botW = distPt(refined[3], refined[2])
   const leftH = distPt(refined[0], refined[3])
@@ -768,7 +793,60 @@ export function detectTableCorners(img: RgbaImage): DetectedTableResult | null {
   const avgH = (leftH + rightH) / 2
   const taper = Math.max(topW, botW) / Math.max(1, Math.min(topW, botW))
 
-  const isEndView = avgH > topW * 0.85 || (taper > 1.55 && avgH > avgW * 0.58)
+  // Check for dark side-pocket cutouts right outside each edge midpoint (edges 0=top, 1=right, 2=bottom, 3=left)
+  const qcx = (refined[0].u + refined[1].u + refined[2].u + refined[3].u) / 4
+  const qcy = (refined[0].v + refined[1].v + refined[2].v + refined[3].v) / 4
+  const edgeMidDarkScore = (e: number): number => {
+    const a = refined[e]!
+    const b = refined[(e + 1) % 4]!
+    const dx = b.u - a.u
+    const dy = b.v - a.v
+    const len = Math.hypot(dx, dy)
+    if (len < 20) return 0
+    // Outward unit normal pointing AWAY from table center
+    let ox = -dy / len
+    let oy = dx / len
+    const mu = (a.u + b.u) * 0.5
+    const mv = (a.v + b.v) * 0.5
+    if (ox * (qcx - mu) + oy * (qcy - mv) > 0) {
+      ox = -ox
+      oy = -oy
+    }
+    const sampleDarkAt = (tCenter: number) => {
+      let dark = 0
+      let tot = 0
+      for (let dt = -0.03; dt <= 0.03; dt += 0.015) {
+        const t = tCenter + dt
+        const su = a.u + dx * t
+        const sv = a.v + dy * t
+        for (let d = 1; d <= 14; d += 2) {
+          const pu = su + ox * d
+          const pv = sv + oy * d
+          if (pu < 0 || pu >= w - 1 || pv < 0 || pv >= h - 1) continue
+          const [rr, gg, bb] = sampleBilinear(img, pu, pv)
+          const hv = rgbToHsv(rr, gg, bb)
+          tot++
+          if (hv.v < 0.25) dark++
+        }
+      }
+      return tot > 0 ? dark / tot : 0
+    }
+    const midDark = sampleDarkAt(0.5)
+    const refDark = (sampleDarkAt(0.28) + sampleDarkAt(0.72)) * 0.5
+    return Math.max(0, midDark - refDark)
+  }
+
+  const sidePocketOnLR = edgeMidDarkScore(1) + edgeMidDarkScore(3)
+  const sidePocketOnTB = edgeMidDarkScore(0) + edgeMidDarkScore(2)
+
+  let isEndView: boolean
+  if (sidePocketOnLR > sidePocketOnTB + 0.12 && sidePocketOnLR >= 0.16) {
+    isEndView = true
+  } else if (sidePocketOnTB > sidePocketOnLR + 0.12 && sidePocketOnTB >= 0.16) {
+    isEndView = false
+  } else {
+    isEndView = avgH > topW * 0.76 || (taper > 1.32 && avgH > avgW * 0.62)
+  }
   const suggestedViewMode: PhotoViewMode = isEndView ? 'end' : 'side'
 
   return {
@@ -1025,40 +1103,50 @@ function colorMatchCost(ballId: BallId, f: BallFeatures): number {
         (ballS < 0.5 ? (0.5 - ballS) * 80 : 0) +
         (meanV < 0.34 ? 45 : 0)
       )
-    case 3: // Bright red / crimson solid (often 340..5 deg under cool TV lights)
+    case 3: // Bright / crimson red solid (340..12 deg, high saturation; darker/redder than bright orange 5)
       return (
-        hueDist(ballH, 353) * 1.35 +
+        hueDist(ballH, 356) * 1.3 +
         stripePenalty(false) +
-        (ballV < 0.55 ? (0.55 - ballV) * 80 : 0) +
-        (ballS < 0.45 ? 25 : 0)
+        (ballS < 0.62 ? (0.62 - ballS) * 110 : 0) +
+        (ballV < 0.42 ? (0.42 - ballV) * 70 : 0)
       )
     case 4: {
-      // Purple / violet / pink solid (can lean 235..265 deg with lower saturation under blue cloth bounce)
-      const hCost =
-        ballH >= 230 && ballH <= 310
-          ? Math.min(hueDist(ballH, 275), hueDist(ballH, 245) + (ballS > 0.65 ? 28 : 0))
-          : hueDist(ballH, 275)
-      return hCost * 1.15 + stripePenalty(false) + (meanV < 0.32 ? 40 : 0)
+      // Purple / violet solid (classic & Dynasphere sets) OR bright pastel PINK solid (Aramith TV Pro-Cup set)
+      const purpleH =
+        ballH >= 230 && ballH <= 315
+          ? Math.min(hueDist(ballH, 278), hueDist(ballH, 245) + (ballS > 0.65 ? 28 : 0))
+          : hueDist(ballH, 278)
+      const purpleCost = purpleH * 1.15 + (meanV < 0.32 ? 40 : 0)
+
+      // Aramith TV pink 4-ball: rose/salmon pink (310..32 deg), bright (V >= 0.64), moderate saturation (S <= 0.66)
+      const isPinkHue = ballH >= 310 || ballH <= 32
+      const pinkH = Math.min(hueDist(ballH, 342), hueDist(ballH, 16) + 8)
+      const pinkCost =
+        isPinkHue && ballV >= 0.64 && ballS <= 0.68
+          ? pinkH * 0.85 + Math.max(0, ballS - 0.58) * 120 + Math.max(0, 0.72 - ballV) * 75
+          : 95 + pinkH
+
+      return Math.min(purpleCost, pinkCost) + stripePenalty(false)
     }
-    case 5: // Bright orange solid (8..30 deg, high brightness & high saturation)
+    case 5: // Bright orange solid (8..32 deg, high brightness & high saturation)
       return (
-        hueDist(ballH, 16) * 1.35 +
+        hueDist(ballH, 20) * 1.3 +
         stripePenalty(false) +
-        (ballV < 0.68 ? (0.68 - ballV) * 110 : 0) +
-        (ballS < 0.58 ? (0.58 - ballS) * 90 : 0)
+        (ballV < 0.72 ? (0.72 - ballV) * 115 : 0) +
+        (ballS < 0.66 ? (0.66 - ballS) * 110 : 0)
       )
     case 6: {
-      // Dark green solid (130..180 deg, noticeably darker green/teal than bright cloth)
-      const hCost = ballH >= 120 && ballH <= 183 ? hueDist(ballH, 152) * 0.85 : hueDist(ballH, 148) * 1.3
-      return hCost + stripePenalty(false) + (ballV > 0.72 ? 25 : 0) + (meanV < 0.24 ? 30 : 0)
+      // Dark green solid (120..180 deg, noticeably darker green/teal than bright cloth)
+      const hCost = ballH >= 118 && ballH <= 183 ? hueDist(ballH, 150) * 0.85 : hueDist(ballH, 148) * 1.3
+      return hCost + stripePenalty(false) + (ballV > 0.72 ? 25 : 0) + (ballS < 0.45 ? 35 : 0)
     }
-    case 7: // Maroon / brown solid (warm 8..28 deg, noticeably darker & less saturated than orange 5 / red 3)
+    case 7: // Maroon / brown solid (warm 8..34 deg, noticeably darker & less bright than bright orange 5)
       return (
-        hueDist(ballH, 17) * 1.15 +
+        hueDist(ballH, 20) * 1.1 +
         stripePenalty(false) +
-        Math.abs(ballV - 0.46) * 75 +
-        (ballV > 0.72 ? 38 : 0) +
-        (ballS > 0.72 ? (ballS - 0.72) * 70 : 0)
+        Math.abs(ballV - 0.5) * 75 +
+        (ballV > 0.72 ? (ballV - 0.72) * 160 : 0) +
+        (ballS > 0.84 ? (ballS - 0.84) * 70 : 0)
       )
   }
 }
@@ -1183,13 +1271,21 @@ export function detectBallsInQuad(
       const pt = mapImagePointToTable(H, { u, v })
       if (!pt) continue
 
-      // Stay strictly inside the inner cushion noses so rail shadows never merge with rail-frozen balls
-      if (Math.abs(pt.x) > HALF_LENGTH - 0.004 || Math.abs(pt.y) > HALF_WIDTH - 0.004) continue
+      // Allow upward overhang ONLY on the far rail (where 3D spheres project vertically past the far cushion nose),
+      // never outward past the side rails (avoids side-pocket jaws and cues resting on the side rail!)
+      const strictlyInside =
+        Math.abs(pt.x) <= HALF_LENGTH - 0.004 && Math.abs(pt.y) <= HALF_WIDTH - 0.004
+      const inRailBallOverhang =
+        !strictlyInside &&
+        (viewMode === 'end'
+          ? Math.abs(pt.x) <= HALF_LENGTH + 0.045 && Math.abs(pt.y) <= HALF_WIDTH - 0.004
+          : Math.abs(pt.y) <= HALF_WIDTH + 0.045 && Math.abs(pt.x) <= HALF_LENGTH - 0.004)
+      if (!strictlyInside && !inRailBallOverhang) continue
 
-      // Mask out all 6 pocket mouths & dark pocket jaw overhangs cleanly
+      // Mask out all 6 pocket mouths & dark/brass pocket jaw overhangs cleanly
       let inPocket = false
       for (const p of POCKETS) {
-        const pr = p.isCorner ? 0.092 : 0.068
+        const pr = p.isCorner ? 0.11 : 0.095
         if (Math.hypot(pt.x - p.center.x, pt.y - p.center.y) <= pr) {
           inPocket = true
           break
@@ -1197,32 +1293,75 @@ export function detectBallsInQuad(
       }
       if (inPocket) continue
 
-      const gx = Math.max(0, Math.min(GRID - 1, Math.floor(((pt.x + HALF_LENGTH) / (2 * HALF_LENGTH)) * GRID)))
-      const gy = Math.max(0, Math.min(GRID - 1, Math.floor(((pt.y + HALF_WIDTH) / (2 * HALF_WIDTH)) * GRID)))
-      const loc = cellMed[gy * GRID + gx]!
-
       const off = (v * imgW + u) * 4
       const r = data[off]!
       const g = data[off + 1]!
       const b = data[off + 2]!
       const hsv = rgbToHsv(r, g, b)
 
+      // On neutral grey cloth, dark grey/black pocket liners can peek slightly inside the rail line
+      // (bright white cue balls have V >= 0.85 and colored balls have S >= 0.32, so neither is ever masked)
+      if (clothHsv.s < 0.18 && hsv.v <= 0.5 && hsv.s <= 0.3) {
+        const nearSidePocketMouth =
+          Math.abs(pt.y) > HALF_WIDTH - 0.05 && Math.abs(pt.x) <= 0.38
+        const nearCornerPocketMouth =
+          Math.abs(pt.y) > HALF_WIDTH - 0.05 && Math.abs(pt.x) >= HALF_LENGTH - 0.34
+        if (nearSidePocketMouth || nearCornerPocketMouth) continue
+      }
+
+      // Never allow rail-overhang pixels anywhere near a pocket jaw (blocks brass/wood pocket castings!)
+      if (inRailBallOverhang) {
+        let nearPocketJaw = false
+        for (const p of POCKETS) {
+          if (Math.hypot(pt.x - p.center.x, pt.y - p.center.y) <= 0.24) {
+            nearPocketJaw = true
+            break
+          }
+        }
+        if (nearPocketJaw) continue
+      }
+
+      const gx = Math.max(0, Math.min(GRID - 1, Math.floor(((pt.x + HALF_LENGTH) / (2 * HALF_LENGTH)) * GRID)))
+      const gy = Math.max(0, Math.min(GRID - 1, Math.floor(((pt.y + HALF_WIDTH) / (2 * HALF_WIDTH)) * GRID)))
+      const loc = cellMed[gy * GRID + gx]!
+
       const dRgb = Math.hypot(r - loc.r, g - loc.g, b - loc.b)
       const dHue = hueDist(hsv.h, loc.hsv.h)
 
+      // Distinct non-cloth hue (colored cloth) OR any saturated colored ball on neutral grey cloth!
+      const isStrongHueDiff =
+        (loc.hsv.s >= 0.18 && hsv.s >= 0.22 && dHue >= 22 && hsv.v >= 0.16) ||
+        (loc.hsv.s < 0.18 && hsv.s >= 0.19 && hsv.v >= 0.18)
+
+      // White cue ball / stripe caps (works on colored cloth AND light grey cloth!)
+      const isBrightWhite =
+        (hsv.v >= 0.68 && hsv.s <= 0.28 && (loc.hsv.s >= 0.28 || loc.hsv.v < 0.78)) ||
+        (loc.hsv.s < 0.22 && hsv.v >= loc.hsv.v + 0.1 && hsv.s <= 0.32)
+
+      // In the tiny rail-overhang margin, ONLY accept strongly colored or bright white ball tops (never wood rails or cushion shadows!)
+      if (inRailBallOverhang) {
+        const strongOverhangBall =
+          (loc.hsv.s >= 0.18 && hsv.s >= 0.38 && dHue >= 30 && hsv.v >= 0.22) ||
+          (loc.hsv.s < 0.18 && hsv.s >= 0.34 && hsv.v >= 0.2) ||
+          (isBrightWhite && hsv.v >= 0.88)
+        if (strongOverhangBall) {
+          fg[ry * roiW + rx] = 1
+        }
+        continue
+      }
+
       // Reject gentle cloth shadows / lighting falloff, while keeping royal-blue 2-balls & black 8-balls!
-      // A genuine cloth shadow has the same hue (<= 11 deg) and stays relatively bright (>= 0.72 * clothV).
       // Right along the cushion nose skirt (within 3.2 cm of a rail), cushion overhangs cast deeper same-hue shadows (>= 0.36 * clothV).
-      // Black 8-balls (V <= 0.32), white cue balls (low S), and colored balls (different hue) still stand out cleanly!
       const nearCushionSkirt =
         Math.abs(pt.x) > HALF_LENGTH - 0.032 || Math.abs(pt.y) > HALF_WIDTH - 0.032
       const isCushionSkirtShadow =
         nearCushionSkirt &&
-        loc.hsv.s >= 0.18 &&
-        hsv.s >= loc.hsv.s * 0.5 &&
-        dHue <= 15 &&
-        hsv.v >= loc.hsv.v * 0.36 &&
-        hsv.v <= loc.hsv.v * 1.15
+        ((loc.hsv.s >= 0.18 &&
+          hsv.s >= loc.hsv.s * 0.5 &&
+          dHue <= 15 &&
+          hsv.v >= loc.hsv.v * 0.36 &&
+          hsv.v <= loc.hsv.v * 1.15) ||
+          (loc.hsv.s < 0.18 && hsv.s <= 0.16 && hsv.v >= loc.hsv.v * 0.36 && hsv.v <= loc.hsv.v * 1.12))
       const isGentleClothShadow =
         loc.hsv.s >= 0.18 &&
         hsv.s >= loc.hsv.s * 0.65 &&
@@ -1233,14 +1372,8 @@ export function detectBallsInQuad(
 
       if (isCushionSkirtShadow || isGentleClothShadow) continue
 
-      // White cue ball / stripe caps (works even on very bright V=0.95 tournament blue cloth!)
-      const isBrightWhite =
-        hsv.v >= 0.68 && hsv.s <= 0.28 && (loc.hsv.s >= 0.28 || loc.hsv.v < 0.78)
-      // Black 8-ball (even reflecting blue cloth it drops below V=0.33)
+      // Black 8-ball (even reflecting bright cloth it drops below V=0.33)
       const isVeryDark = hsv.v <= 0.32 && loc.hsv.v > 0.48
-      // Distinct non-cloth hue (yellow, orange, red, brown, purple, green)
-      const isStrongHueDiff =
-        loc.hsv.s >= 0.18 && hsv.s >= 0.22 && dHue >= 22 && hsv.v >= 0.16
 
       if (dRgb >= rgbThresh || isBrightWhite || isVeryDark || isStrongHueDiff) {
         fg[ry * roiW + rx] = 1
@@ -1354,11 +1487,12 @@ export function detectBallsInQuad(
       const sphereArea = Math.PI * rSphere * rSphere
       const flatArea = Math.PI * rSphere * rMinor
       const minArea = Math.max(12, flatArea * 0.3)
-      const maxArea = sphereArea * 9.5
+      const maxArea = sphereArea * 14
       if (area < minArea || area > maxArea) continue
 
-      // Reject huge non-ball intrusions (bridge hand, cue stick, wide rail strips)
-      if (bw > rSphere * 7 || bh > rSphere * 7) continue
+      // Reject huge non-ball intrusions (bridge hand, cue stick, vertical rail shadow strips)
+      // Allow horizontal interior rack/ball clusters up to 10*rSphere wide only when compact vertically (<= 5*rSphere)
+      if (bh > rSphere * 7 || bw > rSphere * 10 || (bw > rSphere * 7 && bh > rSphere * 5)) continue
       if (maxDist > rSphere * 1.9) continue
       if (aspect > 3.6 && maxDist < rSphere * 0.65) continue
 
@@ -1495,7 +1629,6 @@ export function detectBallsInQuad(
   const downLen = Math.hypot(botMidU - topMidU, botMidV - topMidV)
   const downU = downLen > 1e-4 ? (botMidU - topMidU) / downLen : 0
   const downV = downLen > 1e-4 ? (botMidV - topMidV) / downLen : 1
-  const topEdgeLine = lineFromPoints(corners[0], corners[1])
   const bottomEdgeLine = lineFromPoints(corners[3], corners[2])
 
   // 5. Extract crisp color features directly from original image pixels around each visual ball center
@@ -1503,19 +1636,43 @@ export function detectBallsInQuad(
   const costMatrix: number[][] = []
 
   for (const cand of merged) {
-    // On tilted photos, real ball centers stay inside the top & bottom rail shadow lines (never directly on the cushion lip)
+    // Physically, a ball has radius 2.86 cm: its visual center cannot sit on top of a side rail lip or pocket mouth,
+    // and on tilted photos a near-rail ball's visual center sits clearly above the bottom cushion lip.
+    const visPt = mapImagePointToTable(H, { u: cand.cu, v: cand.cv })
+    if (!visPt) continue
+    if (viewMode === 'end' && Math.abs(visPt.y) > HALF_WIDTH - 0.015) continue
+    if (viewMode === 'side' && Math.abs(visPt.x) > HALF_LENGTH - 0.015) continue
+
     const foreshorten = Math.min(1, cand.rMinor / Math.max(1e-4, cand.rSphere))
     if (foreshorten < 0.85) {
-      if (topEdgeLine && linePointDist(topEdgeLine, { u: cand.cu, v: cand.cv }) < cand.rSphere * 0.5) {
-        continue
-      }
       if (
         bottomEdgeLine &&
-        linePointDist(bottomEdgeLine, { u: cand.cu, v: cand.cv }) < cand.rSphere * 0.72
+        linePointDist(bottomEdgeLine, { u: cand.cu, v: cand.cv }) < cand.rSphere * 0.36
       ) {
         continue
       }
     }
+
+    // Core solidity check: rejects hollow Magic Rack template corners & thin wireframes
+    // (real pool balls fill >= 65% of their inner core disc; hollow rack corners fill only ~25-45%)
+    const solidRx = Math.max(2, cand.rSphere * 0.62)
+    const solidRy = Math.max(
+      2,
+      cand.blobHeight > cand.rMinor * 2.2 ? cand.rSphere * 0.62 : cand.rMinor * 0.62,
+    )
+    let solidHits = 0
+    let solidTotal = 0
+    for (let y = Math.max(roiY0, Math.floor(cand.cv - solidRy)); y <= Math.min(roiY1, Math.ceil(cand.cv + solidRy)); y++) {
+      for (let x = Math.max(roiX0, Math.floor(cand.cu - solidRx)); x <= Math.min(roiX1, Math.ceil(cand.cu + solidRx)); x++) {
+        const nx = (x - cand.cu) / solidRx
+        const ny = (y - cand.cv) / solidRy
+        if (nx * nx + ny * ny > 1) continue
+        solidTotal++
+        if (cleanFg[(y - roiY0) * roiW + (x - roiX0)] === 1) solidHits++
+      }
+    }
+    const solidFill = solidTotal > 0 ? solidHits / solidTotal : 1
+    if (solidFill < 0.54) continue
 
     const coreR = Math.max(2.5, cand.rSphere * 0.72)
     // Stay inside 0.80 * rSphere for stripe check so yellow+cyan anti-aliased edge pixels on small far balls don't mimic white caps
@@ -1555,7 +1712,9 @@ export function detectBallsInQuad(
         // Exclude background cloth bleed right on the outer rim
         const dRgbCloth = Math.hypot(r - clothR, g - clothG, b - clothB)
         const isClothPixel =
-          dRgbCloth < 34 && hueDist(hsv.h, clothHsv.h) <= 14 && hsv.s >= clothHsv.s * 0.6
+          clothHsv.s >= 0.18
+            ? dRgbCloth < 34 && hueDist(hsv.h, clothHsv.h) <= 14 && hsv.s >= clothHsv.s * 0.6
+            : dRgbCloth < 24 && hsv.s <= 0.16
 
         if (!isClothPixel) {
           rimTotal++
@@ -1569,11 +1728,20 @@ export function detectBallsInQuad(
         coreTotal++
         sumV += hsv.v
         if (hsv.v > maxCoreV) maxCoreV = hsv.v
-        if (hsv.v >= 0.7 && hsv.s <= 0.26) {
+        // Warm ivory cue balls under warm lights can reach S=0.29 at V >= 0.85 (never count grey cloth as white!)
+        const isWhitePx =
+          !isClothPixel &&
+          ((hsv.v >= 0.7 && hsv.s <= 0.26) || (hsv.v >= 0.85 && hsv.s <= 0.3))
+        // Richly saturated dark-green 6-ball pixels (S >= 0.5, V ~ 0.25..0.30) must stay colored, not black!
+        const isDarkBlackPx =
+          hsv.v <= 0.2 ||
+          (hsv.v <= 0.3 &&
+            (hsv.s <= 0.45 || (clothHsv.s >= 0.2 && hueDist(hsv.h, clothHsv.h) <= 16)))
+        if (isWhitePx) {
           whiteCount++
         } else {
           if (!isClothPixel) nonWhiteVals.push(hsv.v)
-          if (hsv.v <= 0.3) {
+          if (isDarkBlackPx) {
             darkCount++
           } else if (hsv.s >= 0.2 && !isClothPixel) {
             hues.push(hsv.h)
@@ -1598,7 +1766,8 @@ export function detectBallsInQuad(
       meanV,
     }
 
-    // Filter out flat cast shadows on colored cloth (same hue as cloth, zero white highlight/number badge, not dark enough for 8-ball)
+    // Filter out flat cast shadows on colored cloth (EXACT same hue as cloth <= 4 deg, zero white highlight, not dark enough for 8-ball)
+    // Keeping <= 4 deg ensures real royal-blue 2-balls (shifted +7..15 deg deeper blue) are NEVER dropped even when their number faces away!
     const isFlatClothShadow =
       clothHsv.s >= 0.25 &&
       features.whiteFrac < 0.01 &&
@@ -1606,12 +1775,14 @@ export function detectBallsInQuad(
       maxCoreV < 0.65 &&
       features.nonWhiteV > 0.33 &&
       hues.length > 0 &&
-      hueDist(features.ballH, clothHsv.h) <= 10
+      hueDist(features.ballH, clothHsv.h) <= 4
 
     if (isFlatClothShadow) continue
 
+    // Favor solid, well-formed circular balls over thin split shadow/rack fringes in matching ties
+    const fringePenalty = solidFill < 0.82 ? (0.82 - solidFill) * 42 : 0
     keptCandidates.push(cand)
-    costMatrix.push(allowedIds.map((ballId) => colorMatchCost(ballId, features)))
+    costMatrix.push(allowedIds.map((ballId) => colorMatchCost(ballId, features) + fringePenalty))
   }
 
   const finalCandidates = keptCandidates
