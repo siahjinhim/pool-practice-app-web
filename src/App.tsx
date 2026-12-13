@@ -27,6 +27,7 @@ interface BeforeInstallPromptEvent extends Event {
 
 export const App: React.FC = () => {
   const [activeTab, setActiveTab] = useState<ActiveTab>('shot-helper')
+  const [shotLayout, setShotLayout] = useState<Layout | null>(null)
   const [externalLayout, setExternalLayout] = useState<Layout | null>(null)
   const [externalLayoutVersion, setExternalLayoutVersion] = useState(0)
   const [externalAutoSuggest, setExternalAutoSuggest] = useState(false)
@@ -99,11 +100,17 @@ export const App: React.FC = () => {
   }, [refreshCloudData])
 
   const openLayoutInShotHelper = (layout: Layout, autoSuggest = false) => {
+    setShotLayout(layout)
     setExternalLayout(layout)
     setExternalAutoSuggest(autoSuggest)
     setExternalLayoutVersion((v) => v + 1)
     setActiveTab('shot-helper')
   }
+
+  const handleConsumeExternalLayout = useCallback(() => {
+    setExternalAutoSuggest(false)
+    setExternalLayoutVersion(0)
+  }, [])
 
   const handleInstallClick = async () => {
     if (!installPrompt) return
@@ -167,9 +174,12 @@ export const App: React.FC = () => {
       <main className="app-main">
         {activeTab === 'shot-helper' && (
           <ShotHelper
+            initialLayout={shotLayout}
+            onLayoutChange={setShotLayout}
             externalLayout={externalLayout}
             externalLayoutVersion={externalLayoutVersion}
             externalAutoSuggest={externalAutoSuggest}
+            onConsumeExternalLayout={handleConsumeExternalLayout}
             onOpenPhotoTracer={() => setActiveTab('photo-trace')}
           />
         )}

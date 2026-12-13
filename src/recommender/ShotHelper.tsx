@@ -28,11 +28,15 @@ import { ShotOverlay } from './ShotOverlay'
 import type { ShotRecommendation } from './types'
 
 export interface ShotHelperProps {
+  /** Last edited layout preserved across tab switches */
+  initialLayout?: Layout | null
+  onLayoutChange?: (layout: Layout) => void
   /** Initial layout passed in (e.g., from a drill's "Open in Shot Helper" or Photo Tracing) */
   externalLayout: Layout | null
   externalLayoutVersion: number
   /** When true, automatically calculate a shot suggestion as soon as externalLayout arrives */
   externalAutoSuggest?: boolean
+  onConsumeExternalLayout?: () => void
   onOpenPhotoTracer: () => void
 }
 
@@ -46,12 +50,17 @@ const DEFAULT_SHOT_LAYOUT: Layout = {
 }
 
 export const ShotHelper: React.FC<ShotHelperProps> = ({
+  initialLayout,
+  onLayoutChange,
   externalLayout,
   externalLayoutVersion,
   externalAutoSuggest = false,
+  onConsumeExternalLayout,
   onOpenPhotoTracer,
 }) => {
-  const [history, setHistory] = useState(() => createLayoutHistory(DEFAULT_SHOT_LAYOUT))
+  const [history, setHistory] = useState(() =>
+    createLayoutHistory(initialLayout ?? DEFAULT_SHOT_LAYOUT),
+  )
   const [selectedBallId, setSelectedBallId] = useState<BallId | null>(null)
   const [ballInHand, setBallInHand] = useState(false)
   const [recommendation, setRecommendation] = useState<ShotRecommendation | null>(null)
@@ -66,6 +75,7 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
 
   const tableSvgRef = useRef<SVGSVGElement | null>(null)
   const activeSearchIdRef = useRef(0)
+  const lastAppliedExternalVersionRef = useRef(0)
 
   const layout = history.present
   const cueBall = getCueBall(layout)
@@ -101,22 +111,35 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
   const displayedLayout =
     isPreviewingFutureShot || isPreviewingBallInHand ? activePlanStep.layoutBefore : layout
 
-  // Accept layout pushed in from a Drill or Photo Tracer
+  // Sync current layout back to App so switching tabs never loses your table edits
   useEffect(() => {
-    if (externalLayout && externalLayoutVersion > 0) {
+    onLayoutChange?.(layout)
+  }, [layout, onLayoutChange])
+
+  // Accept layout pushed in from a Drill or Photo Tracer (strictly once per version)
+  useEffect(() => {
+    if (
+      externalLayout &&
+      externalLayoutVersion > 0 &&
+      externalLayoutVersion !== lastAppliedExternalVersionRef.current
+    ) {
+      lastAppliedExternalVersionRef.current = externalLayoutVersion
+      const hasCue = Boolean(getCueBall(externalLayout))
+      const hasObj = Boolean(getLowestObjectBall(externalLayout))
       setHistory((prev) => pushLayout(prev, externalLayout))
       setRecommendation(null)
       setPlanChoice('primary')
       setActiveStepIndex(0)
+      setSelectedBallId(null)
       setAdjustPrompt(null)
       setSearchError(null)
-      if (externalAutoSuggest && getLowestObjectBall(externalLayout)) {
-        const hasCue = Boolean(getCueBall(externalLayout))
-        setBallInHand(!hasCue)
+      setBallInHand(!hasCue && hasObj)
+      onConsumeExternalLayout?.()
+      if (externalAutoSuggest && hasObj) {
         void runSearchForLayout(externalLayout, !hasCue)
       }
     }
-  }, [externalLayout, externalLayoutVersion, externalAutoSuggest])
+  }, [externalLayout, externalLayoutVersion, externalAutoSuggest, onConsumeExternalLayout])
 
   const commitLayout = (next: Layout) => {
     setHistory((prev) => pushLayout(prev, next))

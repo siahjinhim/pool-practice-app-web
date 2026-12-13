@@ -80,6 +80,7 @@ export const PhotoTracer: React.FC<PhotoTracerProps> = ({
   const stageRef = useRef<HTMLDivElement | null>(null)
   const loupeCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const dragRef = useRef<DragTarget | null>(null)
+  const autoDetectedUrlRef = useRef<string | null>(null)
 
   // Clean up object URL on unmount or photo change
   useEffect(() => {
@@ -202,9 +203,10 @@ export const PhotoTracer: React.FC<PhotoTracerProps> = ({
     return (22 / rect.width) * imageDims.w
   }
 
-  const runAutoDetectAll = () => {
-    const img = imgRef.current
-    if (!img || !imageDims) return
+  const runAutoDetectAll = (imgOverride?: HTMLImageElement, modeOverride?: PhotoGameMode) => {
+    const img = imgOverride ?? imgRef.current
+    if (!img || img.naturalWidth <= 0 || img.naturalHeight <= 0) return
+    const activeMode = modeOverride ?? gameMode
     const extracted = extractRgbaFromImageElement(img, 800)
     if (!extracted) {
       setDetectStatus({
@@ -241,7 +243,7 @@ export const PhotoTracer: React.FC<PhotoTracerProps> = ({
       table.suggestedViewMode,
       0,
       false,
-      gameMode,
+      activeMode,
     )
     const nextBalls: TappedBall[] = detectedBalls.map((b) => ({
       id: b.id,
@@ -259,13 +261,14 @@ export const PhotoTracer: React.FC<PhotoTracerProps> = ({
 
     setDetectStatus({
       kind: 'success',
-      text: `Detected ${table.suggestedViewMode}-view table and ${nextBalls.length} ball${nextBalls.length === 1 ? '' : 's'}! Check that the cyan side-pocket rings line up, drag any dot to adjust, or tap a ball dot to change its number.`,
+      text: `Detected ${table.suggestedViewMode}-view table and ${nextBalls.length} ball${nextBalls.length === 1 ? '' : 's'}! Check the dots (drag to move, tap to swap number), then press Place & Suggest Shot.`,
     })
   }
 
-  const runAutoDetectBallsOnly = () => {
+  const runAutoDetectBallsOnly = (modeOverride?: PhotoGameMode) => {
     const img = imgRef.current
     if (!img || !imageDims || corners.length !== 4) return
+    const activeMode = modeOverride ?? gameMode
     const extracted = extractRgbaFromImageElement(img, 800)
     if (!extracted) return
 
@@ -281,7 +284,7 @@ export const PhotoTracer: React.FC<PhotoTracerProps> = ({
       viewMode,
       quarterTurns,
       mirrorX,
-      gameMode,
+      activeMode,
     )
     const nextBalls: TappedBall[] = detectedBalls.map((b) => ({
       id: b.id,
@@ -482,6 +485,17 @@ export const PhotoTracer: React.FC<PhotoTracerProps> = ({
       : `Step 2 of 2: Tap cloth contact for ${activeBallId === 'cue' ? 'cue ball' : `${activeBallId}-ball`}, or drag any dot to fine-tune`
 
   const hasApplyableBalls = Boolean(homography && mappedLayout.balls.length > 0)
+  const hasCueBall = mappedLayout.balls.some((b) => b.id === 'cue')
+  const hasObjectBalls = mappedLayout.balls.some((b) => b.id !== 'cue')
+  const canSuggestShot = Boolean(homography && hasObjectBalls)
+  const suggestButtonLabel = hasCueBall ? 'Place & Suggest Shot' : 'Place & Plan Ball in Hand'
+
+  const handleGameModeSwitch = (nextMode: PhotoGameMode) => {
+    setGameMode(nextMode)
+    if (corners.length === 4 && imageDims) {
+      runAutoDetectBallsOnly(nextMode)
+    }
+  }
 
   return (
     <section className="photo-tracer" data-testid="photo-tracer" aria-label="Photo tracing">
@@ -509,11 +523,11 @@ export const PhotoTracer: React.FC<PhotoTracerProps> = ({
             <button
               type="button"
               className="btn btn-primary"
-              disabled={!hasApplyableBalls}
+              disabled={!canSuggestShot}
               onClick={() => onApplyAndSuggest(mappedLayout)}
               data-testid="apply-and-suggest-btn"
             >
-              Place &amp; Suggest Shot
+              {suggestButtonLabel}
             </button>
           )}
         </div>
@@ -565,7 +579,7 @@ export const PhotoTracer: React.FC<PhotoTracerProps> = ({
                 type="button"
                 className="btn btn-primary btn-sm"
                 disabled={!imageDims}
-                onClick={runAutoDetectAll}
+                onClick={() => runAutoDetectAll()}
                 data-testid="auto-detect-all-btn"
               >
                 Auto-detect table &amp; balls
@@ -574,7 +588,7 @@ export const PhotoTracer: React.FC<PhotoTracerProps> = ({
                 type="button"
                 className="btn btn-secondary btn-sm"
                 disabled={!imageDims || corners.length !== 4}
-                onClick={runAutoDetectBallsOnly}
+                onClick={() => runAutoDetectBallsOnly()}
                 data-testid="auto-detect-balls-btn"
               >
                 Detect balls in frame
@@ -583,7 +597,7 @@ export const PhotoTracer: React.FC<PhotoTracerProps> = ({
                 <button
                   type="button"
                   className={`btn btn-sm ${gameMode === '9ball' ? 'btn-primary' : 'btn-secondary'}`}
-                  onClick={() => setGameMode('9ball')}
+                  onClick={() => handleGameModeSwitch('9ball')}
                   data-testid="tracer-game-9ball"
                 >
                   9-Ball
@@ -591,7 +605,7 @@ export const PhotoTracer: React.FC<PhotoTracerProps> = ({
                 <button
                   type="button"
                   className={`btn btn-sm ${gameMode === '10ball' ? 'btn-primary' : 'btn-secondary'}`}
-                  onClick={() => setGameMode('10ball')}
+                  onClick={() => handleGameModeSwitch('10ball')}
                   data-testid="tracer-game-10ball"
                 >
                   10-Ball
@@ -681,9 +695,11 @@ export const PhotoTracer: React.FC<PhotoTracerProps> = ({
                   onClick={() => {
                     setCorners([])
                     setTappedBalls([])
+                    setActiveBallId('cue')
                     setEditingBallId(null)
                     setDetectStatus(null)
                   }}
+                  data-testid="tracer-reset-taps-btn"
                 >
                   Reset taps
                 </button>
@@ -711,6 +727,10 @@ export const PhotoTracer: React.FC<PhotoTracerProps> = ({
                 onLoad={(e) => {
                   const el = e.currentTarget
                   setImageDims({ w: el.naturalWidth, h: el.naturalHeight })
+                  if (imageUrl && autoDetectedUrlRef.current !== imageUrl) {
+                    autoDetectedUrlRef.current = imageUrl
+                    runAutoDetectAll(el)
+                  }
                 }}
               />
 
@@ -977,10 +997,11 @@ export const PhotoTracer: React.FC<PhotoTracerProps> = ({
                     <button
                       type="button"
                       className="btn btn-primary"
-                      disabled={!hasApplyableBalls}
+                      disabled={!canSuggestShot}
                       onClick={() => onApplyAndSuggest(mappedLayout)}
+                      data-testid="preview-apply-and-suggest-btn"
                     >
-                      Place &amp; Suggest Shot
+                      {suggestButtonLabel}
                     </button>
                   )}
                 </div>

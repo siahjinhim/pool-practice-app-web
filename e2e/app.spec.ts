@@ -257,7 +257,31 @@ test.describe('Pool Practice App — End-to-End User Flows', () => {
       buffer: Buffer.from(pngBase64, 'base64'),
     })
 
+    // Photo load should auto-detect the table and balls immediately with zero extra click
     await expect(page.getByTestId('tracer-stage')).toBeVisible()
+    await expect(page.getByTestId('detect-status-msg')).toContainText('Detected')
+    await expect(page.getByTestId('tracer-projected-guides')).toBeVisible()
+    await expect(page.getByTestId('apply-and-suggest-btn')).toBeEnabled()
+
+    // One-click Place & Suggest Shot -> opens Shot Helper with traced balls and auto-runs physics suggestion
+    await page.getByTestId('apply-and-suggest-btn').click()
+    await expect(page.getByTestId('ball-cue')).toBeVisible()
+    await expect(page.getByTestId('rec-headline')).toBeVisible({ timeout: 10000 })
+
+    // Switching tabs and coming back to Shot Helper should preserve the traced layout cleanly
+    await page.getByTestId('nav-drills').click()
+    await page.getByTestId('nav-shot-helper').click()
+    await expect(page.getByTestId('ball-cue')).toBeVisible()
+
+    // Also verify manual 4-corner + cloth-contact tapping after Reset taps
+    await page.getByTestId('nav-photo-trace').click()
+    await page.getByTestId('photo-tracer-file-input').setInputFiles({
+      name: 'end-view-table.png',
+      mimeType: 'image/png',
+      buffer: Buffer.from(pngBase64, 'base64'),
+    })
+    await expect(page.getByTestId('tracer-reset-taps-btn')).toBeVisible()
+    await page.getByTestId('tracer-reset-taps-btn').click()
     await page.getByTestId('tracer-mode-end').click()
     const stage = page.getByTestId('tracer-stage')
     await stage.scrollIntoViewIfNeeded()
@@ -289,22 +313,6 @@ test.describe('Pool Practice App — End-to-End User Flows', () => {
     await page.getByTestId('apply-traced-layout-btn').click()
     await expect(page.getByTestId('ball-cue')).toBeVisible()
     await expect(page.getByTestId('ball-1')).toBeVisible()
-
-    // Also verify one-tap Auto-detect table & balls -> Place & Suggest Shot
-    await page.getByTestId('nav-photo-trace').click()
-    await page.getByTestId('photo-tracer-file-input').setInputFiles({
-      name: 'end-view-table.png',
-      mimeType: 'image/png',
-      buffer: Buffer.from(pngBase64, 'base64'),
-    })
-    await expect(page.getByTestId('auto-detect-all-btn')).toBeEnabled()
-    await page.getByTestId('auto-detect-all-btn').click()
-    await expect(page.getByTestId('detect-status-msg')).toContainText('Detected')
-    await expect(page.getByTestId('tracer-projected-guides')).toBeVisible()
-    await expect(page.getByTestId('apply-and-suggest-btn')).toBeEnabled()
-
-    await page.getByTestId('apply-and-suggest-btn').click()
-    await expect(page.getByTestId('rec-headline')).toBeVisible({ timeout: 10000 })
 
     expect(errors).toEqual([])
   })
