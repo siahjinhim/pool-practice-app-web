@@ -345,4 +345,41 @@ describe('Section 4.5 physics rules — no impossible reactions', () => {
     // Restore default medium cloth speed
     simulate(emptyRoll, strike, 0, { clothSpeed: 'medium' })
   })
+
+  it('13. On-demand frame recording produces monotonic 60fps frames and drops pocketed balls cleanly', () => {
+    const straightPot: Layout = {
+      balls: [
+        { id: 'cue', position: { x: 0.25, y: 0.125 } },
+        { id: 1, position: { x: 0.85, y: 0.425 } },
+      ],
+    }
+    const aim = Math.atan2(0.425 - 0.125, 0.85 - 0.25)
+
+    // Off by default -> zero search overhead
+    const withoutFrames = simulate(straightPot, { tipsRight: 0, tipsHigh: -1, power: 5 }, aim)
+    expect(withoutFrames.frames).toBeUndefined()
+
+    // Enabled on demand -> monotonic timestamps, starts at 0, drops 1-ball when potted
+    const withFrames = simulate(straightPot, { tipsRight: 0, tipsHigh: -1, power: 5 }, aim, {
+      recordPaths: false,
+      recordFrames: true,
+      frameIntervalMs: 16,
+    })
+    expect(withFrames.frames).toBeDefined()
+    expect(withFrames.frames!.length).toBeGreaterThan(10)
+    expect(withFrames.frames![0]!.timeMs).toBe(0)
+    expect(withFrames.frames![0]!.balls.length).toBe(2)
+
+    for (let i = 1; i < withFrames.frames!.length; i++) {
+      expect(withFrames.frames![i]!.timeMs).toBeGreaterThan(withFrames.frames![i - 1]!.timeMs)
+    }
+
+    const lastFrame = withFrames.frames![withFrames.frames!.length - 1]!
+    // 1-ball should be pocketed and absent from final frame; cue ball should match finalPositions
+    expect(lastFrame.balls.some((b) => b.id === 1)).toBe(false)
+    const cueFinal = lastFrame.balls.find((b) => b.id === 'cue')
+    expect(cueFinal).toBeDefined()
+    expect(cueFinal!.position.x).toBeCloseTo(withFrames.finalPositions['cue']!.x, 3)
+    expect(cueFinal!.position.y).toBeCloseTo(withFrames.finalPositions['cue']!.y, 3)
+  })
 })

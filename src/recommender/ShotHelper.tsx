@@ -27,6 +27,12 @@ import { recommendShotAsync } from './client'
 import { buildPostShotLayout } from './directPot'
 import { findFeasiblePocketGeometries, pocketLabel } from './geometry'
 import { formatRouteSummary } from './planSummary'
+import {
+  buildRunoutPlayback,
+  buildSingleShotPlayback,
+  samplePlaybackTimeline,
+  type PlaybackTimeline,
+} from './playback'
 import { ShotOverlay, type SandboxOverlayData } from './ShotOverlay'
 import type { ShotOptionKind, ShotRecommendation } from './types'
 
@@ -108,14 +114,108 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
   const [sandboxAimOffsetDeg, setSandboxAimOffsetDeg] = useState<number>(0)
   const [isDraggingAim, setIsDraggingAim] = useState(false)
 
+  // Animated shot playback state (60fps physics frame interpolation)
+  const [playbackSpeed, setPlaybackSpeed] = useState<1 | 0.5>(1)
+  const [playbackState, setPlaybackState] = useState<{
+    layout: Layout
+    stepIndex: number
+    progress: number
+    isFullRunout: boolean
+    totalSteps: number
+  } | null>(null)
+
   const tableSvgRef = useRef<SVGSVGElement | null>(null)
   const activeSearchIdRef = useRef(0)
   const lastAppliedExternalVersionRef = useRef(0)
   const clothSpeedRef = useRef<ClothSpeed>(clothSpeed)
   clothSpeedRef.current = clothSpeed
+  const playbackSpeedRef = useRef<1 | 0.5>(playbackSpeed)
+  playbackSpeedRef.current = playbackSpeed
+  const rafIdRef = useRef<number | null>(null)
+  const playbackTimelineRef = useRef<PlaybackTimeline | null>(null)
+  const playbackTimeMsRef = useRef(0)
+  const lastRafTsRef = useRef<number | null>(null)
+
+  const stopPlayback = useCallback(() => {
+    if (rafIdRef.current !== null) {
+      cancelAnimationFrame(rafIdRef.current)
+      rafIdRef.current = null
+    }
+    playbackTimelineRef.current = null
+    playbackTimeMsRef.current = 0
+    lastRafTsRef.current = null
+    setPlaybackState(null)
+  }, [])
+
+  const startPlayback = useCallback(
+    (timeline: PlaybackTimeline | null) => {
+      stopPlayback()
+      if (!timeline) return
+
+      playbackTimelineRef.current = timeline
+      playbackTimeMsRef.current = 0
+      lastRafTsRef.current = null
+
+      const initialSample = samplePlaybackTimeline(timeline, 0)
+      if (timeline.isFullRunout) {
+        setActiveStepIndex(initialSample.stepIndex)
+      }
+      setPlaybackState({
+        layout: initialSample.layout,
+        stepIndex: initialSample.stepIndex,
+        progress: 0,
+        isFullRunout: timeline.isFullRunout,
+        totalSteps: timeline.segments.length,
+      })
+
+      const tick = (now: number) => {
+        const activeTimeline = playbackTimelineRef.current
+        if (!activeTimeline) return
+
+        const dt = lastRafTsRef.current === null ? 0 : Math.min(80, Math.max(0, now - lastRafTsRef.current))
+        lastRafTsRef.current = now
+        playbackTimeMsRef.current += dt * playbackSpeedRef.current
+
+        const sample = samplePlaybackTimeline(activeTimeline, playbackTimeMsRef.current)
+        if (activeTimeline.isFullRunout) {
+          setActiveStepIndex(sample.stepIndex)
+        }
+        setPlaybackState({
+          layout: sample.layout,
+          stepIndex: sample.stepIndex,
+          progress: sample.progress,
+          isFullRunout: activeTimeline.isFullRunout,
+          totalSteps: activeTimeline.segments.length,
+        })
+
+        if (sample.finished) {
+          const wasRunout = activeTimeline.isFullRunout
+          stopPlayback()
+          if (wasRunout) {
+            setActiveStepIndex(0)
+          }
+          return
+        }
+
+        rafIdRef.current = requestAnimationFrame(tick)
+      }
+
+      rafIdRef.current = requestAnimationFrame(tick)
+    },
+    [stopPlayback],
+  )
+
+  useEffect(() => {
+    return () => {
+      if (rafIdRef.current !== null) {
+        cancelAnimationFrame(rafIdRef.current)
+      }
+    }
+  }, [])
 
   const runSearchForLayout = useCallback(
     async (targetLayout: Layout, useBallInHand = false, speedOverride?: ClothSpeed) => {
+      stopPlayback()
       const searchId = ++activeSearchIdRef.current
       setIsSearching(true)
       setSearchError(null)
@@ -140,7 +240,7 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
         }
       }
     },
-    [],
+    [stopPlayback],
   )
 
   const layout = history.present
@@ -186,9 +286,10 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
     ? formatRouteSummary(primaryFirstStep, altFirstStep)
     : ''
 
-  // Table displays the real editable layout on normal Shot 1 (or in Sandbox mode), or simulated layout when previewing Shot 2+ / Ball in Hand
-  const displayedLayout =
-    !sandboxMode && (isPreviewingFutureShot || isPreviewingBallInHand)
+  // Table displays the animated frame during playback, real editable layout on Shot 1/Sandbox, or simulated layout on Shot 2+ / Ball in Hand
+  const displayedLayout = playbackState
+    ? playbackState.layout
+    : !sandboxMode && (isPreviewingFutureShot || isPreviewingBallInHand)
       ? activePlanStep.layoutBefore
       : layout
 
@@ -227,6 +328,7 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
   }, [sandboxMode, cueBall, lowestBall, layout, sandboxStrike, effectiveSandboxAim, clothSpeed])
 
   const handleChangeClothSpeed = (nextSpeed: ClothSpeed) => {
+    stopPlayback()
     setClothSpeed(nextSpeed)
     try {
       localStorage.setItem(CLOTH_SPEED_STORAGE_KEY, nextSpeed)
@@ -254,6 +356,7 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
   }
 
   const handleToggleSandbox = () => {
+    stopPlayback()
     if (sandboxMode) {
       setSandboxMode(false)
       setIsDraggingAim(false)
@@ -282,6 +385,7 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
   }
 
   const handleTweakRecommendedInSandbox = () => {
+    stopPlayback()
     if (!cueBall) return
     const startAim =
       activePlanStep?.aimAngle ??
@@ -303,18 +407,59 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
   const aimSandboxTowardPoint = (pt: Point) => {
     if (!cueBall) return
     if (Math.hypot(pt.x - cueBall.position.x, pt.y - cueBall.position.y) < 0.02) return
+    stopPlayback()
     const nextAngle = Math.atan2(pt.y - cueBall.position.y, pt.x - cueBall.position.x)
     setSandboxAimAngle(nextAngle)
     setSandboxAimOffsetDeg(0)
   }
 
   const handleApplySandboxResult = () => {
+    stopPlayback()
     if (!sandboxOverlayData) return
     const nextLayout = buildPostShotLayout(layout, sandboxOverlayData.sim)
     commitLayout(nextLayout)
     const nextAim = pickDefaultSandboxAim(nextLayout)
     setSandboxAimAngle(nextAim)
     setSandboxAimOffsetDeg(0)
+  }
+
+  const handlePlayCurrentShot = () => {
+    if (playbackState) {
+      stopPlayback()
+      return
+    }
+    if (sandboxMode && cueBall) {
+      const tl = buildSingleShotPlayback(layout, sandboxStrike, effectiveSandboxAim, clothSpeed, 0)
+      startPlayback(tl)
+      return
+    }
+    if (activePlanStep) {
+      const tl = buildSingleShotPlayback(
+        activePlanStep.layoutBefore,
+        activePlanStep.strike,
+        activePlanStep.aimAngle,
+        clothSpeed,
+        clampedStepIdx,
+      )
+      startPlayback(tl)
+      return
+    }
+    const targetStrike = activeOption?.strike ?? recommendation?.strike
+    const targetAim = activeOption?.aimAngle ?? recommendation?.aimAngle
+    if (targetStrike && targetAim !== undefined) {
+      const tl = buildSingleShotPlayback(layout, targetStrike, targetAim, clothSpeed, 0)
+      startPlayback(tl)
+    }
+  }
+
+  const handlePlayFullRunout = () => {
+    if (playbackState?.isFullRunout) {
+      stopPlayback()
+      return
+    }
+    if (fullPlan.length === 0) return
+    const tl = buildRunoutPlayback(fullPlan, clothSpeed)
+    startPlayback(tl)
   }
 
   const isCloudSyncedLayouts = cloudSavedLayouts !== undefined
@@ -365,6 +510,7 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
   ])
 
   const commitLayout = (next: Layout) => {
+    stopPlayback()
     setHistory((prev) => pushLayout(prev, next))
     setRecommendation(null)
     setPlanChoice('primary')
@@ -373,6 +519,7 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
   }
 
   const handleLiveChange = (next: Layout) => {
+    stopPlayback()
     setHistory((prev) => replacePresentLayout(prev, next))
     setRecommendation(null)
     setPlanChoice('primary')
@@ -390,6 +537,7 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
   }
 
   const handleUndo = () => {
+    stopPlayback()
     setHistory((prev) => undoLayout(prev))
     setRecommendation(null)
     setPlanChoice('primary')
@@ -398,6 +546,7 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
   }
 
   const handleRedo = () => {
+    stopPlayback()
     setHistory((prev) => redoLayout(prev))
     setRecommendation(null)
     setPlanChoice('primary')
@@ -416,6 +565,7 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
   }
 
   const handleToggleBallInHand = () => {
+    stopPlayback()
     setBallInHand((prev) => !prev)
     setRecommendation(null)
     setPlanChoice('primary')
@@ -424,6 +574,7 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
   }
 
   const handleLockCueBallHere = () => {
+    stopPlayback()
     const activeFirstCue = fullPlan[0] ? getCueBall(fullPlan[0].layoutBefore)?.position : undefined
     const pos = activeFirstCue ?? recommendation?.recommendedCuePosition
     if (!pos) return
@@ -439,6 +590,7 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
 
   /** User made Shot 1 as planned: advance table to simulated post-shot layout and immediately plan remaining balls */
   const handleMadeAsPlanned = () => {
+    stopPlayback()
     const firstStep = fullPlan[0]
     if (!firstStep) return
     const nextLayout = firstStep.layoutAfter
@@ -458,6 +610,7 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
 
   /** User made Shot 1, but cue ball stopped somewhere else: remove potted ball and let user drag cue ball */
   const handleMadeMoveCueBall = () => {
+    stopPlayback()
     const targetId = recommendation?.targetBallId
     if (targetId === null || targetId === undefined) return
     let nextLayout = removeBall(layout, targetId)
@@ -476,6 +629,7 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
 
   /** User missed Shot 1 (or balls scattered): clear overlay so they can move balls to real spots and recalculate */
   const handleMissedAdjustTable = () => {
+    stopPlayback()
     if (recommendation?.recommendedCuePosition && !getCueBall(layout)) {
       setHistory((prev) => pushLayout(prev, upsertBall(layout, 'cue', recommendation.recommendedCuePosition!)))
     }
@@ -663,7 +817,34 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
           </div>
         </div>
 
-        {isPreviewingFutureShot && (
+        {playbackState && (
+          <div className="playback-banner" role="status" data-testid="playback-indicator">
+            <div className="playback-banner-top">
+              <span>
+                {playbackState.isFullRunout
+                  ? `▶ Playing full run-out · Shot ${playbackState.stepIndex + 1} of ${playbackState.totalSteps}`
+                  : `▶ Playing shot animation`}{' '}
+                ({playbackSpeed === 0.5 ? '0.5× slow-mo' : '1× speed'})
+              </span>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={stopPlayback}
+                data-testid="playback-stop-banner-btn"
+              >
+                ⏹ Stop
+              </button>
+            </div>
+            <div className="playback-progress-track" aria-hidden="true">
+              <div
+                className="playback-progress-fill"
+                style={{ width: `${Math.round(playbackState.progress * 100)}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {isPreviewingFutureShot && !playbackState && (
           <div className="preview-step-banner" role="status" data-testid="preview-step-banner">
             <span>
               Previewing planned <strong>Shot {clampedStepIdx + 1}</strong> (assuming earlier shots
@@ -689,15 +870,17 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
         <PoolTable
           layout={displayedLayout}
           svgRef={tableSvgRef}
-          readOnly={!sandboxMode && isPreviewingFutureShot}
+          readOnly={Boolean(playbackState) || (!sandboxMode && isPreviewingFutureShot)}
           onChangeLive={handleLiveChange}
           onCommit={commitLayout}
           onRemoveBall={handleRemoveBall}
-          selectedBallId={!sandboxMode && isPreviewingFutureShot ? null : selectedBallId}
+          selectedBallId={
+            playbackState || (!sandboxMode && isPreviewingFutureShot) ? null : selectedBallId
+          }
           onSelectBall={setSelectedBallId}
-          cursorClass={sandboxMode ? 'cursor-crosshair' : undefined}
+          cursorClass={sandboxMode && !playbackState ? 'cursor-crosshair' : undefined}
           onTablePointerDown={
-            sandboxMode
+            sandboxMode && !playbackState
               ? (pt) => {
                   setIsDraggingAim(true)
                   aimSandboxTowardPoint(pt)
@@ -705,14 +888,14 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
               : undefined
           }
           onTablePointerMove={
-            sandboxMode
+            sandboxMode && !playbackState
               ? (pt) => {
                   if (isDraggingAim) aimSandboxTowardPoint(pt)
                 }
               : undefined
           }
           onTablePointerUp={
-            sandboxMode
+            sandboxMode && !playbackState
               ? () => {
                   setIsDraggingAim(false)
                 }
@@ -886,6 +1069,7 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
                           type="button"
                           className="btn btn-secondary btn-sm"
                           onClick={() => {
+                            stopPlayback()
                             setSandboxAimAngle(pg.aimAngle)
                             setSandboxAimOffsetDeg(0)
                           }}
@@ -901,7 +1085,10 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
                 <SpinPowerDisplay
                   strike={sandboxStrike}
                   interactive
-                  onChange={setSandboxStrike}
+                  onChange={(next) => {
+                    stopPlayback()
+                    setSandboxStrike(next)
+                  }}
                 />
 
                 {sSim.cueContactState && (
@@ -932,7 +1119,10 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
                     max={3}
                     step={0.2}
                     value={sandboxAimOffsetDeg}
-                    onChange={(e) => setSandboxAimOffsetDeg(Number(e.target.value))}
+                    onChange={(e) => {
+                      stopPlayback()
+                      setSandboxAimOffsetDeg(Number(e.target.value))
+                    }}
                     className="power-slider"
                     data-testid="sandbox-aim-slider"
                   />
@@ -941,20 +1131,40 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
                 <div className="toolbar-group" style={{ marginTop: '0.65rem' }}>
                   <button
                     type="button"
-                    className="btn btn-primary btn-sm"
-                    onClick={handleApplySandboxResult}
-                    disabled={sSim.cueBallScratched}
-                    data-testid="sandbox-apply-btn"
+                    className={`btn btn-sm ${playbackState ? 'btn-danger' : 'btn-primary'}`}
+                    onClick={handlePlayCurrentShot}
+                    data-testid="sandbox-play-btn"
                   >
-                    Apply result to table
+                    {playbackState ? '⏹ Stop' : '▶ Play my shot'}
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${playbackSpeed === 0.5 ? 'btn-bih-active' : 'btn-secondary'}`}
+                    onClick={() => setPlaybackSpeed((s) => (s === 1 ? 0.5 : 1))}
+                    aria-pressed={playbackSpeed === 0.5}
+                    data-testid="sandbox-speed-btn"
+                  >
+                    {playbackSpeed === 0.5 ? '0.5× Slow-Mo' : '1× Speed'}
                   </button>
                   <button
                     type="button"
                     className="btn btn-secondary btn-sm"
-                    onClick={() => setSandboxMode(false)}
+                    onClick={handleApplySandboxResult}
+                    disabled={sSim.cueBallScratched || Boolean(playbackState)}
+                    data-testid="sandbox-apply-btn"
+                  >
+                    Apply result
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => {
+                      stopPlayback()
+                      setSandboxMode(false)
+                    }}
                     data-testid="sandbox-exit-btn"
                   >
-                    Back to Recommender
+                    Back
                   </button>
                 </div>
               </div>
@@ -1004,6 +1214,7 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
                         aria-selected={isSelected}
                         className={`shot-option-btn shot-option-${opt.id} ${isSelected ? 'active' : ''}`}
                         onClick={() => {
+                          stopPlayback()
                           setSelectedOptionId(opt.id)
                           setPlanChoice('primary')
                           setActiveStepIndex(0)
@@ -1031,6 +1242,7 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
                     className={`plan-variant-btn ${!useAltPlan ? 'active' : ''}`}
                     aria-pressed={!useAltPlan}
                     onClick={() => {
+                      stopPlayback()
                       setPlanChoice('primary')
                       setActiveStepIndex(0)
                     }}
@@ -1049,6 +1261,7 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
                     className={`plan-variant-btn ${useAltPlan ? 'active' : ''}`}
                     aria-pressed={useAltPlan}
                     onClick={() => {
+                      stopPlayback()
                       setPlanChoice('alternative')
                       setActiveStepIndex(0)
                     }}
@@ -1085,7 +1298,10 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
                         type="button"
                         className="btn btn-secondary btn-sm"
                         disabled={clampedStepIdx === 0}
-                        onClick={() => setActiveStepIndex((i) => Math.max(0, i - 1))}
+                        onClick={() => {
+                          stopPlayback()
+                          setActiveStepIndex((i) => Math.max(0, i - 1))
+                        }}
                         data-testid="plan-prev-btn"
                       >
                         ← Prev
@@ -1094,9 +1310,10 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
                         type="button"
                         className="btn btn-primary btn-sm"
                         disabled={clampedStepIdx >= fullPlan.length - 1}
-                        onClick={() =>
+                        onClick={() => {
+                          stopPlayback()
                           setActiveStepIndex((i) => Math.min(fullPlan.length - 1, i + 1))
-                        }
+                        }}
                         data-testid="plan-next-btn"
                       >
                         Next →
@@ -1112,7 +1329,10 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
                         role="tab"
                         aria-selected={idx === clampedStepIdx}
                         className={`runout-pill ${idx === clampedStepIdx ? 'active' : ''}`}
-                        onClick={() => setActiveStepIndex(idx)}
+                        onClick={() => {
+                          stopPlayback()
+                          setActiveStepIndex(idx)
+                        }}
                         data-testid={`plan-pill-${idx}`}
                       >
                         {step.ballId}
@@ -1175,16 +1395,49 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
                 />
               )}
 
-              {cueBall && displayedStrike && !isPreviewingFutureShot && (
-                <div style={{ marginTop: '0.6rem' }}>
+              {/* Animated shot playback & Sandbox tweak bar */}
+              {displayedStrike && (
+                <div className="playback-controls-bar" data-testid="playback-controls-bar">
                   <button
                     type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={handleTweakRecommendedInSandbox}
-                    data-testid="tweak-shot-btn"
+                    className={`btn btn-sm ${playbackState && !playbackState.isFullRunout ? 'btn-danger' : 'btn-primary'}`}
+                    onClick={handlePlayCurrentShot}
+                    data-testid="play-shot-btn"
                   >
-                    Tweak this shot in Shot Tester →
+                    {playbackState && !playbackState.isFullRunout ? '⏹ Stop' : '▶ Play shot'}
                   </button>
+                  {fullPlan.length > 1 && (
+                    <button
+                      type="button"
+                      className={`btn btn-sm ${playbackState?.isFullRunout ? 'btn-danger' : 'btn-secondary'}`}
+                      onClick={handlePlayFullRunout}
+                      data-testid="play-runout-btn"
+                    >
+                      {playbackState?.isFullRunout
+                        ? '⏹ Stop run-out'
+                        : `▶ Play all ${fullPlan.length}`}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${playbackSpeed === 0.5 ? 'btn-bih-active' : 'btn-ghost'}`}
+                    onClick={() => setPlaybackSpeed((s) => (s === 1 ? 0.5 : 1))}
+                    aria-pressed={playbackSpeed === 0.5}
+                    title="Toggle 0.5x slow-motion playback"
+                    data-testid="playback-speed-btn"
+                  >
+                    {playbackSpeed === 0.5 ? '0.5×' : '1×'}
+                  </button>
+                  {cueBall && !isPreviewingFutureShot && (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={handleTweakRecommendedInSandbox}
+                      data-testid="tweak-shot-btn"
+                    >
+                      Tweak shot →
+                    </button>
+                  )}
                 </div>
               )}
 

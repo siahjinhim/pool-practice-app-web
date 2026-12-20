@@ -1,4 +1,4 @@
-import type { BallId, CueStrike, PocketId, Point } from '../table/types'
+import type { BallId, BallPlacement, CueStrike, PocketId, Point } from '../table/types'
 
 export type SimulationEventType = 'collision' | 'cushion' | 'pot'
 
@@ -7,6 +7,12 @@ export type CueContactState = 'draw' | 'stun' | 'rolling' | 'follow'
 
 /** Table cloth speed feel presets (adjusts rolling & sliding friction) */
 export type ClothSpeed = 'slow' | 'medium' | 'fast'
+
+/** Snapshot of all balls still on the playing surface at a given simulation timestamp */
+export interface SimulationFrame {
+  timeMs: number
+  balls: BallPlacement[]
+}
 
 export interface SimulationEvent {
   type: SimulationEventType
@@ -28,6 +34,10 @@ export interface SimulateOptions {
   pathMinSpacing?: number
   /** Optional cloth speed override for this simulation */
   clothSpeed?: ClothSpeed
+  /** When true, records time-stamped ball frames (~60 fps) for smooth animated playback */
+  recordFrames?: boolean
+  /** Interval between recorded frames in ms (default 16 ms ~= 60 fps) */
+  frameIntervalMs?: number
 }
 
 export interface SimulationResult {
@@ -56,4 +66,8 @@ export interface SimulationResult {
   cueContactState?: CueContactState
   /** Roll ratio v_roll / |v| at first ball-ball contact (<0 draw, ~0 stun, ~1 natural roll, >1 follow) */
   cueContactRollRatio?: number
+  /** Time-stamped frames for animated shot playback (populated only when recordFrames: true) */
+  frames?: SimulationFrame[]
+  /** Total simulated shot duration in ms (populated when recordFrames: true) */
+  durationMs?: number
 }

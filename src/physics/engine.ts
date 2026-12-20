@@ -3,6 +3,7 @@ import {
   HALF_LENGTH,
   HALF_WIDTH,
   type BallId,
+  type BallPlacement,
   type CueStrike,
   type Layout,
   type PocketId,
@@ -27,6 +28,7 @@ import type {
   CueContactState,
   SimulateOptions,
   SimulationEvent,
+  SimulationFrame,
   SimulationResult,
 } from './types'
 
@@ -179,6 +181,8 @@ export function simulate(
   }
 
   const recordPaths = options.recordPaths ?? true
+  const recordFrames = options.recordFrames ?? false
+  const frameIntervalMs = Math.max(8, options.frameIntervalMs ?? 16)
   const maxTimeSeconds = options.maxTimeSeconds ?? 14
   const pathMinSpacing = options.pathMinSpacing ?? 0.008
   const minSpacingSq = pathMinSpacing * pathMinSpacing
@@ -230,6 +234,24 @@ export function simulate(
     paths[key] = [startPt]
     lastRecorded.push(startPt)
   }
+
+  const captureFrame = (timeMs: number): SimulationFrame => {
+    const balls: BallPlacement[] = []
+    for (let i = 0; i < vendorBalls.length; i++) {
+      const b = vendorBalls[i]!
+      if (b.onTable()) {
+        balls.push({
+          id: idByBallIndex[i]!,
+          position: { x: b.pos.x, y: b.pos.y },
+        })
+      }
+    }
+    return { timeMs, balls }
+  }
+
+  const frames: SimulationFrame[] | undefined = recordFrames ? [captureFrame(0)] : undefined
+  let nextFrameTimeMs = frameIntervalMs
+  let elapsedMs = 0
 
   const maxSteps = Math.ceil(maxTimeSeconds / SIMULATION_DT)
   let prevOutcomeCount = 0
@@ -300,12 +322,25 @@ export function simulate(
       }
     }
     prevOutcomeCount = table.outcome.length
+    elapsedMs = (step + 1) * SIMULATION_DT * 1000
+
+    if (frames && elapsedMs >= nextFrameTimeMs) {
+      frames.push(captureFrame(elapsedMs))
+      nextFrameTimeMs = elapsedMs + frameIntervalMs
+    }
 
     if (table.allStationary()) {
       break
     }
     if (step === maxSteps - 1) {
       stoppedCleanly = false
+    }
+  }
+
+  if (frames) {
+    const lastFrame = frames[frames.length - 1]
+    if (!lastFrame || elapsedMs - lastFrame.timeMs > 1) {
+      frames.push(captureFrame(elapsedMs))
     }
   }
 
@@ -404,5 +439,7 @@ export function simulate(
     aimAngle,
     cueContactState,
     cueContactRollRatio,
+    frames,
+    durationMs: frames ? elapsedMs : undefined,
   }
 }

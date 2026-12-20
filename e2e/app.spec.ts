@@ -70,11 +70,24 @@ test.describe('Pool Practice App — End-to-End User Flows', () => {
     await expect(page.getByTestId('ball-1')).toHaveCount(0)
     await expect(page.getByTestId('rec-headline')).toContainText('2-ball', { timeout: 10000 })
 
-    // Test Interactive What-If Shot Tester (Manual Sandbox) & Cloth Speed toggle
+    // Test Animated Shot Playback (Play, 0.5x Slow-Mo, Stop, and Play Full Run-Out)
+    await page.getByTestId('playback-speed-btn').click()
+    await expect(page.getByTestId('playback-speed-btn')).toHaveAttribute('aria-pressed', 'true')
+    await page.getByTestId('play-shot-btn').click()
+    await expect(page.getByTestId('playback-indicator')).toBeVisible()
+    await page.getByTestId('playback-stop-banner-btn').click()
+    await expect(page.getByTestId('playback-indicator')).toHaveCount(0)
+    await page.getByTestId('playback-speed-btn').click() // reset to 1x
+
+    // Test Interactive What-If Shot Tester (Manual Sandbox), Sandbox Playback & Cloth Speed toggle
     await page.getByTestId('tweak-shot-btn').click()
     await expect(page.getByTestId('sandbox-panel')).toBeVisible()
     await expect(page.getByTestId('sandbox-overlay')).toBeVisible()
     await expect(page.getByTestId('sandbox-outcome')).toBeVisible()
+    await page.getByTestId('sandbox-play-btn').click()
+    await expect(page.getByTestId('playback-indicator')).toBeVisible()
+    await page.getByTestId('playback-stop-banner-btn').click()
+    await expect(page.getByTestId('playback-indicator')).toHaveCount(0)
     await page.getByTestId('cloth-speed-fast').click()
     await expect(page.getByTestId('cloth-speed-fast')).toHaveAttribute('aria-pressed', 'true')
     await page.getByTestId('cloth-speed-medium').click()
