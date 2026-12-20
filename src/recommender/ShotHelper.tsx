@@ -115,7 +115,7 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
   const [isDraggingAim, setIsDraggingAim] = useState(false)
 
   // Animated shot playback state (60fps physics frame interpolation)
-  const [playbackSpeed, setPlaybackSpeed] = useState<1 | 0.5>(1)
+  const [playbackSpeed, setPlaybackSpeed] = useState<1 | 2>(1)
   const [playbackState, setPlaybackState] = useState<{
     layout: Layout
     stepIndex: number
@@ -129,7 +129,7 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
   const lastAppliedExternalVersionRef = useRef(0)
   const clothSpeedRef = useRef<ClothSpeed>(clothSpeed)
   clothSpeedRef.current = clothSpeed
-  const playbackSpeedRef = useRef<1 | 0.5>(playbackSpeed)
+  const playbackSpeedRef = useRef<1 | 2>(playbackSpeed)
   playbackSpeedRef.current = playbackSpeed
   const rafIdRef = useRef<number | null>(null)
   const playbackTimelineRef = useRef<PlaybackTimeline | null>(null)
@@ -824,7 +824,7 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
                 {playbackState.isFullRunout
                   ? `▶ Playing full run-out · Shot ${playbackState.stepIndex + 1} of ${playbackState.totalSteps}`
                   : `▶ Playing shot animation`}{' '}
-                ({playbackSpeed === 0.5 ? '0.5× slow-mo' : '1× speed'})
+                ({playbackSpeed === 2 ? '2× speed' : '1× speed'})
               </span>
               <button
                 type="button"
@@ -1139,12 +1139,12 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
                   </button>
                   <button
                     type="button"
-                    className={`btn btn-sm ${playbackSpeed === 0.5 ? 'btn-bih-active' : 'btn-secondary'}`}
-                    onClick={() => setPlaybackSpeed((s) => (s === 1 ? 0.5 : 1))}
-                    aria-pressed={playbackSpeed === 0.5}
+                    className={`btn btn-sm ${playbackSpeed === 2 ? 'btn-bih-active' : 'btn-secondary'}`}
+                    onClick={() => setPlaybackSpeed((s) => (s === 1 ? 2 : 1))}
+                    aria-pressed={playbackSpeed === 2}
                     data-testid="sandbox-speed-btn"
                   >
-                    {playbackSpeed === 0.5 ? '0.5× Slow-Mo' : '1× Speed'}
+                    {playbackSpeed === 2 ? '2× Fast' : '1× Speed'}
                   </button>
                   <button
                     type="button"
@@ -1420,13 +1420,13 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
                   )}
                   <button
                     type="button"
-                    className={`btn btn-sm ${playbackSpeed === 0.5 ? 'btn-bih-active' : 'btn-ghost'}`}
-                    onClick={() => setPlaybackSpeed((s) => (s === 1 ? 0.5 : 1))}
-                    aria-pressed={playbackSpeed === 0.5}
-                    title="Toggle 0.5x slow-motion playback"
+                    className={`btn btn-sm ${playbackSpeed === 2 ? 'btn-bih-active' : 'btn-ghost'}`}
+                    onClick={() => setPlaybackSpeed((s) => (s === 1 ? 2 : 1))}
+                    aria-pressed={playbackSpeed === 2}
+                    title="Toggle 2x fast playback"
                     data-testid="playback-speed-btn"
                   >
-                    {playbackSpeed === 0.5 ? '0.5×' : '1×'}
+                    {playbackSpeed === 2 ? '2×' : '1×'}
                   </button>
                   {cueBall && !isPreviewingFutureShot && (
                     <button

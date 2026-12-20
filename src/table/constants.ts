@@ -44,6 +44,11 @@ export const BALL_STYLES: Record<BallId, BallStyle> = {
   8: { id: 8, color: '#18181b', striped: false, label: '8' },
   9: { id: 9, color: '#f5c400', striped: true, label: '9' },
   10: { id: 10, color: '#1d4ed8', striped: true, label: '10' },
+  11: { id: 11, color: '#dc2626', striped: true, label: '11' },
+  12: { id: 12, color: '#7c3aed', striped: true, label: '12' },
+  13: { id: 13, color: '#ea580c', striped: true, label: '13' },
+  14: { id: 14, color: '#15803d', striped: true, label: '14' },
+  15: { id: 15, color: '#881337', striped: true, label: '15' },
 }
 
 /** Six standard pockets in table metre coordinates (+x right, +y top) */

@@ -488,7 +488,7 @@ export const PoolTable: React.FC<PoolTableProps> = ({
                     x={pos.x}
                     y={pos.y + ballR * 0.2}
                     textAnchor="middle"
-                    fontSize={ball.id === 10 ? ballR * 0.54 : ballR * 0.64}
+                    fontSize={ball.id >= 10 ? ballR * 0.52 : ballR * 0.64}
                     fontWeight="800"
                     fill="#111111"
                     fontFamily="system-ui, -apple-system, sans-serif"

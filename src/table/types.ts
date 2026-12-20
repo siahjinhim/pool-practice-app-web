@@ -1,4 +1,4 @@
-export type ObjectBallId = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10
+export type ObjectBallId = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15
 export type BallId = 'cue' | ObjectBallId
 
 /** Coordinates in metres from the table centre. x: long side (-1.27..+1.27), y: short side (-0.635..+0.635) */

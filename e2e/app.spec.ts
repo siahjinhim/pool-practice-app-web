@@ -384,4 +384,46 @@ test.describe('Pool Practice App — End-to-End User Flows', () => {
 
     expect(errors).toEqual([])
   })
+
+  test('5. Play Pool Mini-Game: switches 8/9/10-ball rules, aims cue stick, shoots at 2x speed, and updates turns cleanly', async ({
+    page,
+  }) => {
+    const errors = trackConsoleErrors(page)
+    await page.goto('/')
+
+    await page.getByTestId('nav-play-game').click()
+    await expect(page.getByTestId('pool-mini-game')).toBeVisible()
+    await expect(page.getByTestId('miniclip-cue-stick')).toBeVisible()
+    await expect(page.getByTestId('miniclip-aim-guide')).toBeVisible()
+
+    // 8-ball default rack has cue + 15 object balls (16 balls total, including 15-ball)
+    await expect(page.getByTestId('ball-15')).toBeVisible()
+    await expect(page.getByTestId('ball-8')).toBeVisible()
+
+    // Switch to 9-Ball -> 9-ball visible, 15-ball gone
+    await page.getByTestId('game-mode-9-ball').click()
+    await expect(page.getByTestId('ball-9')).toBeVisible()
+    await expect(page.getByTestId('ball-15')).toHaveCount(0)
+
+    // Switch to 10-Ball -> 10-ball visible, 11-ball gone
+    await page.getByTestId('game-mode-10-ball').click()
+    await expect(page.getByTestId('ball-10')).toBeVisible()
+    await expect(page.getByTestId('ball-11')).toHaveCount(0)
+
+    // Toggle 2x fast animation speed and break the rack!
+    await page.getByTestId('game-speed-btn').click()
+    await expect(page.getByTestId('game-speed-btn')).toHaveText('2×')
+    await page.getByTestId('game-shoot-btn').click()
+
+    // Wait for break shot animation to finish cleanly and update status banner
+    await expect(page.getByTestId('game-shoot-btn')).toBeEnabled({ timeout: 12000 })
+    await expect(page.getByTestId('game-status-banner')).not.toContainText('Player 1 breaks')
+
+    // Zero console errors and no horizontal page overflow
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    )
+    expect(overflow).toBeLessThanOrEqual(2)
+    expect(errors).toEqual([])
+  })
 })

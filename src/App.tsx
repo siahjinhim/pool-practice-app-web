@@ -8,6 +8,7 @@ import {
 } from './table'
 import { ShotHelper } from './recommender'
 import { DrillPlanner, type Drill, type DrillAttempt } from './drills'
+import { PoolMiniGame } from './game'
 import { PhotoTracer } from './tracing'
 import {
   ClubAccountPanel,
@@ -27,7 +28,7 @@ import {
   type ClubMemberProfile,
 } from './cloud'
 
-type ActiveTab = 'shot-helper' | 'drills' | 'photo-trace' | 'club'
+type ActiveTab = 'shot-helper' | 'drills' | 'photo-trace' | 'play-game' | 'club'
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>
@@ -198,6 +199,14 @@ export const App: React.FC = () => {
           </button>
           <button
             type="button"
+            className={`nav-tab ${activeTab === 'play-game' ? 'active' : ''}`}
+            onClick={() => setActiveTab('play-game')}
+            data-testid="nav-play-game"
+          >
+            Play Pool
+          </button>
+          <button
+            type="button"
             className={`nav-tab ${activeTab === 'club' ? 'active' : ''}`}
             onClick={() => setActiveTab('club')}
             data-testid="nav-club"
@@ -313,6 +322,8 @@ export const App: React.FC = () => {
             onCancel={() => setActiveTab('shot-helper')}
           />
         )}
+
+        {activeTab === 'play-game' && <PoolMiniGame />}
 
         {activeTab === 'club' && (
           <ClubAccountPanel

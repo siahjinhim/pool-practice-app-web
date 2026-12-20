@@ -1148,6 +1148,8 @@ function colorMatchCost(ballId: BallId, f: BallFeatures): number {
         (ballV > 0.72 ? (ballV - 0.72) * 160 : 0) +
         (ballS > 0.84 ? (ballS - 0.84) * 70 : 0)
       )
+    default:
+      return 150
   }
 }
 
