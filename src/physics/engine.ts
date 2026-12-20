@@ -22,7 +22,13 @@ import { PocketGeometry } from './vendor/pocketgeometry'
 import { Table } from './vendor/table'
 import { TableGeometry } from './vendor/tablegeometry'
 import { Vector3 } from './vendor/vec3'
-import type { CueContactState, SimulateOptions, SimulationEvent, SimulationResult } from './types'
+import type {
+  ClothSpeed,
+  CueContactState,
+  SimulateOptions,
+  SimulationEvent,
+  SimulationResult,
+} from './types'
 
 /** Original tailuge/billiards integration timestep (1 / 512 s) */
 export const SIMULATION_DT = 0.001953125
@@ -49,7 +55,38 @@ export const POOL_PHYSICS_CONFIG = {
   ] as readonly number[],
 } as const
 
+/**
+ * Cloth speed presets for real-world pool halls:
+ * - slow: worn / heavy club or bar cloth (shorter roll, faster transition to roll)
+ * - medium: standard medium worsted cloth (default)
+ * - fast: fresh tournament Simonis 860 cloth (long glide, longer slide)
+ */
+export const CLOTH_SPEED_PRESETS: Record<
+  ClothSpeed,
+  { label: string; description: string; rollingFrictionMu: number; slidingFrictionMuS: number }
+> = {
+  slow: {
+    label: 'Slow',
+    description: 'Worn / heavy cloth — balls stop sooner',
+    rollingFrictionMu: 0.024,
+    slidingFrictionMuS: 0.19,
+  },
+  medium: {
+    label: 'Medium',
+    description: 'Standard pool-hall cloth (default)',
+    rollingFrictionMu: POOL_PHYSICS_CONFIG.rollingFrictionMu,
+    slidingFrictionMuS: POOL_PHYSICS_CONFIG.slidingFrictionMuS,
+  },
+  fast: {
+    label: 'Fast',
+    description: 'Fresh tournament cloth (Simonis 860) — long glide',
+    rollingFrictionMu: 0.0105,
+    slidingFrictionMuS: 0.105,
+  },
+}
+
 let configured = false
+let activeClothSpeed: ClothSpeed = 'medium'
 
 /**
  * Configure global tailuge/billiards constants and table geometry once for a 9 ft pool table.
@@ -58,8 +95,9 @@ export function ensurePoolPhysicsConfigured(): void {
   if (configured) return
   setR(POOL_PHYSICS_CONFIG.ballRadius)
   setm(POOL_PHYSICS_CONFIG.ballMass)
-  setmu(POOL_PHYSICS_CONFIG.rollingFrictionMu)
-  setmuS(POOL_PHYSICS_CONFIG.slidingFrictionMuS)
+  const preset = CLOTH_SPEED_PRESETS[activeClothSpeed]
+  setmu(preset.rollingFrictionMu)
+  setmuS(preset.slidingFrictionMuS)
   TableGeometry.configure9FtPool(
     HALF_LENGTH,
     HALF_WIDTH,
@@ -67,6 +105,20 @@ export function ensurePoolPhysicsConfigured(): void {
   )
   PocketGeometry.scaleToRadius(POOL_PHYSICS_CONFIG.ballRadius)
   configured = true
+}
+
+/** Update active cloth friction preset ('slow' | 'medium' | 'fast'). */
+export function setClothSpeed(speed: ClothSpeed): void {
+  ensurePoolPhysicsConfigured()
+  if (activeClothSpeed === speed) return
+  activeClothSpeed = speed
+  const preset = CLOTH_SPEED_PRESETS[speed]
+  setmu(preset.rollingFrictionMu)
+  setmuS(preset.slidingFrictionMuS)
+}
+
+export function getClothSpeed(): ClothSpeed {
+  return activeClothSpeed
 }
 
 /** Convert user power (1..10, fractional allowed) to initial cue speed in m/s */
@@ -122,6 +174,9 @@ export function simulate(
   options: SimulateOptions = {},
 ): SimulationResult {
   ensurePoolPhysicsConfigured()
+  if (options.clothSpeed && options.clothSpeed !== activeClothSpeed) {
+    setClothSpeed(options.clothSpeed)
+  }
 
   const recordPaths = options.recordPaths ?? true
   const maxTimeSeconds = options.maxTimeSeconds ?? 14

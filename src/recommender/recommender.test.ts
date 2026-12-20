@@ -531,4 +531,57 @@ describe('Section 4.5 Shot Recommender Tests', () => {
     )
     expect(firstCushion?.cushion).toBe('l')
   })
+
+  it('22. Early 9-Ball Combo: detects a dead wired 1->9 winning combo and surfaces the Early 9-Ball tab', () => {
+    // 1-ball wired dead straight into the 9-ball heading directly into top-right corner (1.27, 0.635)
+    const layout: Layout = {
+      balls: [
+        { id: 'cue', position: { x: 0.20, y: 0.10 } },
+        { id: 1, position: { x: 0.65, y: 0.325 } },
+        { id: 9, position: { x: 0.90, y: 0.45 } },
+        { id: 2, position: { x: -0.45, y: -0.25 } },
+      ],
+    }
+    const rec = recommendShot(layout)
+    expect(rec.shotOptions).toBeDefined()
+    const earlyNine = rec.shotOptions!.find((o) => o.id === 'early-9')
+    expect(earlyNine).toBeDefined()
+    expect(earlyNine!.secondaryBallId).toBe(9)
+    expect(earlyNine!.targetPocketId).toBe('top-right')
+
+    // Re-simulate the Early 9-Ball combo independently to guarantee physics accuracy
+    const resim = simulate(layout, earlyNine!.strike, earlyNine!.aimAngle, { recordPaths: false })
+    expect(resim.stoppedCleanly).toBe(true)
+    expect(resim.firstHitBallId).toBe(1)
+    expect(resim.cueBallScratched).toBe(false)
+    expect(resim.pocketedBalls.some((p) => p.id === 9 && p.pocketId === 'top-right')).toBe(true)
+  })
+
+  it('23. 2-Ball Combo: spots a wired 2-ball combo when no direct pot on the lowest ball exists', () => {
+    // 1-ball is blocked from top-right BY the 5-ball, which itself sits dead-straight to top-right!
+    // Other pockets from 1-ball are blocked or too sharp, so 1->5 combo is the clean offensive shot.
+    const layout: Layout = {
+      balls: [
+        { id: 'cue', position: { x: 0.25, y: 0.125 } },
+        { id: 1, position: { x: 0.65, y: 0.325 } },
+        { id: 5, position: { x: 0.88, y: 0.44 } },
+        // Block side and bottom-right direct lines for 1-ball
+        { id: 6, position: { x: 0.32, y: 0.48 } },
+        { id: 7, position: { x: 0.92, y: -0.10 } },
+        { id: 8, position: { x: 0.35, y: -0.15 } },
+      ],
+    }
+    const rec = recommendShot(layout)
+    expect(rec.shotOptions).toBeDefined()
+    const comboOpt = rec.shotOptions!.find((o) => o.id === 'combo')
+    expect(comboOpt).toBeDefined()
+    expect(comboOpt!.secondaryBallId).toBe(5)
+    expect(comboOpt!.targetPocketId).toBe('top-right')
+
+    const resim = simulate(layout, comboOpt!.strike, comboOpt!.aimAngle, { recordPaths: false })
+    expect(resim.stoppedCleanly).toBe(true)
+    expect(resim.firstHitBallId).toBe(1)
+    expect(resim.cueBallScratched).toBe(false)
+    expect(resim.pocketedBalls.some((p) => p.id === 5 && p.pocketId === 'top-right')).toBe(true)
+  })
 })

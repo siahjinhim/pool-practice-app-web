@@ -6,9 +6,10 @@ import {
   type Layout,
   type Point,
 } from '../table/model'
-import { simulate } from '../physics'
+import { setClothSpeed, simulate } from '../physics'
 import { recommendBallInHand } from './ballInHand'
 import { searchOneRailBank } from './banks'
+import { searchTwoBallCombo, type ComboCandidate } from './combos'
 import {
   buildPostShotLayout,
   isToughDirectPot,
@@ -25,6 +26,7 @@ import {
 } from './planSummary'
 import {
   buildBankReason,
+  buildComboReason,
   buildDirectPotReason,
   buildKickReason,
   buildLegalHitReason,
@@ -107,6 +109,38 @@ function buildSafetyOption(
   }
 }
 
+function buildComboOption(layout: Layout, combo: ComboCandidate): ShotOption {
+  const cueStop = combo.sim.finalPositions['cue']
+  const landing = cueStop
+    ? computeLandingZone(layout, combo.strike, combo.aimAngle, cueStop)
+    : undefined
+  const reason = buildComboReason(
+    combo.firstBallId,
+    combo.secondBallId,
+    combo.pocketId,
+    combo.isEarlyNineWin,
+  )
+  return {
+    id: combo.isEarlyNineWin ? 'early-9' : 'combo',
+    tabLabel: combo.isEarlyNineWin ? 'Early 9-Ball' : '2-Ball Combo',
+    badgeLabel: combo.isEarlyNineWin ? 'Early 9-ball win!' : '2-ball combo',
+    meta: `${combo.firstBallId}→${combo.secondBallId} · ${pocketLabel(combo.pocketId)} · ${Math.round(combo.strike.power)}/10`,
+    headline: combo.isEarlyNineWin
+      ? `Early 9-ball combo: ${combo.firstBallId}-ball → 9-ball into the ${pocketLabel(combo.pocketId)}`
+      : `Combo: ${combo.firstBallId}-ball → ${combo.secondBallId}-ball into the ${pocketLabel(combo.pocketId)}`,
+    reason,
+    targetPocketId: combo.pocketId,
+    secondaryBallId: combo.secondBallId,
+    strike: combo.strike,
+    aimAngle: combo.aimAngle,
+    ghostBall: combo.ghostBall,
+    simulation: combo.sim,
+    landingZone: landing?.polygon,
+    contactState: combo.sim.cueContactState,
+    isPot: true,
+  }
+}
+
 /**
  * Main shot recommender entry point (Section 4.3).
  * Every returned path comes strictly from the physics simulation.
@@ -116,6 +150,7 @@ export function recommendShot(
   options: RecommendOptions = {},
 ): ShotRecommendation {
   const start = nowMs()
+  setClothSpeed(options.clothSpeed ?? 'medium')
 
   if (options.ballInHand) {
     return recommendBallInHand(layout, start)
@@ -301,13 +336,20 @@ export function recommendShot(
       }
 
       // Check whether this direct pot is a low-percentage tough cut (e.g. long thin cut down the rail)
-      // If so, also search for a Smart Safety and a kiss-free 1-Rail Bank so the player gets tactical choice tabs!
+      // Also check for a wired Early 9-Ball game-winning combo (even on easy racks!) or general 2-ball combo on tough cuts.
       const isToughPot = isToughDirectPot(winner)
       let shotOptions: ShotOption[] | undefined
       let defaultOptionId: ShotOptionKind | undefined
 
+      const combo = searchTwoBallCombo(layout, cueBall.position, lowestBall, {
+        earlyNineOnly: !isToughPot,
+      })
+
       if (isToughPot) {
         const options: ShotOption[] = []
+        if (combo) {
+          options.push(buildComboOption(layout, combo))
+        }
         const safety = searchSmartSafety(
           layout,
           lowestBall.position,
@@ -372,11 +414,36 @@ export function recommendShot(
             isPot: true,
           })
           shotOptions = options
-          defaultOptionId =
-            safety && (safety.opponentSnookered || !safety.opponentHasDirectPot || safety.separationM >= 1.2)
+          defaultOptionId = combo?.isEarlyNineWin
+            ? 'early-9'
+            : safety && (safety.opponentSnookered || !safety.opponentHasDirectPot || safety.separationM >= 1.2)
               ? 'safety'
               : 'tough-cut'
         }
+      } else if (combo?.isEarlyNineWin) {
+        // Easy direct pot exists, AND a dead early 9-ball winning combo is ALSO wired -> show Run-Out + Early 9-Ball tabs!
+        shotOptions = [
+          {
+            id: 'run-out',
+            tabLabel: 'Run-Out',
+            badgeLabel: 'Recommended pot',
+            meta: `${pocketLabel(winner.pocketGeom.pocket.id)} · ${Math.round(winner.strike.power)}/10`,
+            headline: `Pot the ${lowestBall.id}-ball into the ${pocketLabel(winner.pocketGeom.pocket.id)}`,
+            reason: mainHydrated.reason,
+            targetPocketId: winner.pocketGeom.pocket.id,
+            strike: winner.strike,
+            aimAngle: winner.aimAngle,
+            ghostBall: winner.pocketGeom.ghostBall,
+            simulation: mainHydrated.fullSim,
+            landingZone: mainHydrated.landing?.polygon,
+            contactState: mainHydrated.fullSim.cueContactState,
+            fullPlan,
+            stalledAtBallId: winnerRunout.stalledAtBallId,
+            isPot: true,
+          },
+          buildComboOption(layout, combo),
+        ]
+        defaultOptionId = 'run-out'
       }
 
       return {
@@ -403,7 +470,8 @@ export function recommendShot(
       }
     }
 
-    // Step 2b-bank: directly reachable with no clean direct pot -> check for a sensible, kiss-free 1-rail bank
+    // Step 2b-bank & combo: directly reachable with no clean direct pot -> check for a kiss-free 1-rail bank & wired 2-ball combo
+    const noPotCombo = searchTwoBallCombo(layout, cueBall.position, lowestBall)
     const bank = searchOneRailBank(layout, cueBall.position, lowestBall)
     if (bank) {
       const fullSim = simulate(layout, bank.strike, bank.aimAngle, {
@@ -450,29 +518,33 @@ export function recommendShot(
         lowestBall.id,
         reachability.clearAimAngles,
       )
-      const bankOptions: ShotOption[] | undefined = bankSafety
-        ? [
-            {
-              id: 'bank-1-rail',
-              tabLabel: '1-Rail Bank',
-              badgeLabel: '1-rail bank (approximate)',
-              meta: `${pocketLabel(bank.pocketId)} · ${Math.round(bank.strike.power)}/10`,
-              headline: `1-rail bank on the ${lowestBall.id}-ball into the ${pocketLabel(bank.pocketId)} (approximate)`,
-              reason: mainReason,
-              targetPocketId: bank.pocketId,
-              strike: bank.strike,
-              aimAngle: bank.aimAngle,
-              ghostBall: bank.ghostBall,
-              simulation: fullSim,
-              landingZone: landing?.polygon,
-              contactState: fullSim.cueContactState,
-              fullPlan: fullBankPlan,
-              stalledAtBallId: runout.stalledAtBallId,
-              isPot: true,
-            },
-            buildSafetyOption(layout, lowestBall.id, bankSafety),
-          ]
-        : undefined
+      const bankOptionsList: ShotOption[] = [
+        {
+          id: 'bank-1-rail',
+          tabLabel: '1-Rail Bank',
+          badgeLabel: '1-rail bank (approximate)',
+          meta: `${pocketLabel(bank.pocketId)} · ${Math.round(bank.strike.power)}/10`,
+          headline: `1-rail bank on the ${lowestBall.id}-ball into the ${pocketLabel(bank.pocketId)} (approximate)`,
+          reason: mainReason,
+          targetPocketId: bank.pocketId,
+          strike: bank.strike,
+          aimAngle: bank.aimAngle,
+          ghostBall: bank.ghostBall,
+          simulation: fullSim,
+          landingZone: landing?.polygon,
+          contactState: fullSim.cueContactState,
+          fullPlan: fullBankPlan,
+          stalledAtBallId: runout.stalledAtBallId,
+          isPot: true,
+        },
+      ]
+      if (noPotCombo) {
+        bankOptionsList.unshift(buildComboOption(layout, noPotCombo))
+      }
+      if (bankSafety) {
+        bankOptionsList.push(buildSafetyOption(layout, lowestBall.id, bankSafety))
+      }
+      const bankOptions = bankOptionsList.length > 1 ? bankOptionsList : undefined
 
       return {
         kind: 'bank-1-rail',
@@ -490,13 +562,13 @@ export function recommendShot(
         fullPlan: fullBankPlan,
         stalledAtBallId: runout.stalledAtBallId,
         shotOptions: bankOptions,
-        defaultOptionId: bankOptions ? 'bank-1-rail' : undefined,
+        defaultOptionId: noPotCombo?.isEarlyNineWin ? 'early-9' : bankOptions ? 'bank-1-rail' : undefined,
         contactState: fullSim.cueContactState,
         computeTimeMs: nowMs() - start,
       }
     }
 
-    // Step 2c: directly reachable, no clean direct pot or kiss-free bank -> prefer Smart Safety, else simplest legal hit
+    // Step 2c: directly reachable, no clean direct pot or kiss-free bank -> prefer Smart Safety (+ wired Combo tab if available), else simplest legal hit
     const smartSafety = searchSmartSafety(
       layout,
       lowestBall.position,
@@ -505,6 +577,7 @@ export function recommendShot(
     )
     if (smartSafety) {
       const safetyOpt = buildSafetyOption(layout, lowestBall.id, smartSafety)
+      const noPotOptions = noPotCombo ? [buildComboOption(layout, noPotCombo), safetyOpt] : undefined
       return {
         kind: 'legal-hit-only',
         label: `No good pot found — ${safetyOpt.headline.toLowerCase()}`,
@@ -516,6 +589,8 @@ export function recommendShot(
         ghostBall: smartSafety.ghostBall,
         simulation: smartSafety.sim,
         landingZone: safetyOpt.landingZone,
+        shotOptions: noPotOptions,
+        defaultOptionId: noPotCombo ? (noPotCombo.isEarlyNineWin ? 'early-9' : 'combo') : undefined,
         contactState: smartSafety.sim.cueContactState,
         nextTwoBalls: [],
         computeTimeMs: nowMs() - start,

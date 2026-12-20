@@ -325,4 +325,24 @@ describe('Section 4.5 physics rules — no impossible reactions', () => {
     expect(resFollow.cueContactState).toBe('follow')
     expect(resFollow.cueContactRollRatio).toBeGreaterThan(1.02)
   })
+
+  it('12. Cloth speed presets (slow < medium < fast) noticeably change cue-ball roll distance', () => {
+    const emptyRoll: Layout = {
+      balls: [{ id: 'cue', position: { x: -1.0, y: 0 } }],
+    }
+    const strike = { tipsRight: 0, tipsHigh: 1, power: 2.2 }
+    const slowRes = simulate(emptyRoll, strike, 0, { clothSpeed: 'slow' })
+    const medRes = simulate(emptyRoll, strike, 0, { clothSpeed: 'medium' })
+    const fastRes = simulate(emptyRoll, strike, 0, { clothSpeed: 'fast' })
+
+    const slowTravel = slowRes.finalPositions['cue']!.x - -1.0
+    const medTravel = medRes.finalPositions['cue']!.x - -1.0
+    const fastTravel = fastRes.finalPositions['cue']!.x - -1.0
+
+    expect(slowTravel).toBeLessThan(medTravel - 0.15)
+    expect(fastTravel).toBeGreaterThan(medTravel + 0.15)
+
+    // Restore default medium cloth speed
+    simulate(emptyRoll, strike, 0, { clothSpeed: 'medium' })
+  })
 })

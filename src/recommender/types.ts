@@ -1,5 +1,5 @@
 import type { CueStrike, Layout, ObjectBallId, PocketId, Point } from '../table/model'
-import type { CueContactState, SimulationResult } from '../physics'
+import type { ClothSpeed, CueContactState, SimulationResult } from '../physics'
 
 export type RecommendationKind =
   | 'direct-pot'
@@ -35,11 +35,11 @@ export interface AlternativeRunout {
   totalScore: number
 }
 
-export type ShotOptionKind = 'safety' | 'bank-1-rail' | 'tough-cut'
+export type ShotOptionKind = 'run-out' | 'early-9' | 'combo' | 'safety' | 'bank-1-rail' | 'tough-cut'
 
 export interface ShotOption {
   id: ShotOptionKind
-  /** Short tab label, e.g. "Safety", "1-Rail Bank", "Tough Cut" */
+  /** Short tab label, e.g. "Safety", "Early 9-Ball", "2-Ball Combo", "1-Rail Bank", "Tough Cut" */
   tabLabel: string
   /** Badge label shown inside the recommendation card */
   badgeLabel: string
@@ -48,6 +48,8 @@ export interface ShotOption {
   headline: string
   reason: string
   targetPocketId?: PocketId
+  /** Secondary object ball potted in a 2-ball combo or early-9 shot */
+  secondaryBallId?: ObjectBallId
   strike: CueStrike
   aimAngle: number
   ghostBall?: Point
@@ -108,4 +110,6 @@ export interface ShotRecommendation {
 export interface RecommendOptions {
   /** When true, the recommender also chooses the optimal cue ball placement anywhere on the table */
   ballInHand?: boolean
+  /** Table cloth speed feel ('slow' | 'medium' | 'fast', default 'medium') */
+  clothSpeed?: ClothSpeed
 }

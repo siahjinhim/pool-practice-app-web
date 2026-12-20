@@ -70,6 +70,17 @@ test.describe('Pool Practice App — End-to-End User Flows', () => {
     await expect(page.getByTestId('ball-1')).toHaveCount(0)
     await expect(page.getByTestId('rec-headline')).toContainText('2-ball', { timeout: 10000 })
 
+    // Test Interactive What-If Shot Tester (Manual Sandbox) & Cloth Speed toggle
+    await page.getByTestId('tweak-shot-btn').click()
+    await expect(page.getByTestId('sandbox-panel')).toBeVisible()
+    await expect(page.getByTestId('sandbox-overlay')).toBeVisible()
+    await expect(page.getByTestId('sandbox-outcome')).toBeVisible()
+    await page.getByTestId('cloth-speed-fast').click()
+    await expect(page.getByTestId('cloth-speed-fast')).toHaveAttribute('aria-pressed', 'true')
+    await page.getByTestId('cloth-speed-medium').click()
+    await page.getByTestId('sandbox-exit-btn').click()
+    await expect(page.getByTestId('sandbox-panel')).toHaveCount(0)
+
     // Test Ball in Hand mode (even after removing the cue ball!)
     await page.getByTestId('tray-ball-cue').click()
     await expect(page.getByTestId('ball-cue')).toHaveCount(0)

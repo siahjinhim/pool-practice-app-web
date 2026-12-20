@@ -5,6 +5,9 @@ export type SimulationEventType = 'collision' | 'cushion' | 'pot'
 /** Cue ball's vertical roll state at the instant it first contacts the target ball */
 export type CueContactState = 'draw' | 'stun' | 'rolling' | 'follow'
 
+/** Table cloth speed feel presets (adjusts rolling & sliding friction) */
+export type ClothSpeed = 'slow' | 'medium' | 'fast'
+
 export interface SimulationEvent {
   type: SimulationEventType
   /** Time in milliseconds since strike */
@@ -23,6 +26,8 @@ export interface SimulateOptions {
   maxTimeSeconds?: number
   /** Minimum point spacing in metres for path sampling (default 0.008 m) */
   pathMinSpacing?: number
+  /** Optional cloth speed override for this simulation */
+  clothSpeed?: ClothSpeed
 }
 
 export interface SimulationResult {

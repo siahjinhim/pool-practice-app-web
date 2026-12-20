@@ -115,3 +115,16 @@ export function buildBallInHandReason(
   }
   return `Ball in hand: placing the cue ball here gives the cleanest pot on the ${targetBallId}-ball into the ${pocket}.`
 }
+
+export function buildComboReason(
+  firstBallId: ObjectBallId,
+  secondBallId: ObjectBallId,
+  pocketId: PocketId,
+  isEarlyNineWin: boolean,
+): string {
+  const pocket = pocketLabel(pocketId)
+  if (isEarlyNineWin) {
+    return `Early 9-ball win: hit the ${firstBallId}-ball into the wired 9-ball to drop the 9-ball cleanly into the ${pocket} with solid margin.`
+  }
+  return `Wired 2-ball combo: contact the ${firstBallId}-ball first to drive the ${secondBallId}-ball cleanly into the ${pocket}.`
+}

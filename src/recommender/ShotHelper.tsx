@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   BallTray,
   PoolTable,
@@ -17,15 +17,30 @@ import {
   undoLayout,
   upsertBall,
   type BallId,
+  type CueStrike,
   type Layout,
   type Point,
   type SavedLayout,
 } from '../table'
+import { CLOTH_SPEED_PRESETS, simulate, type ClothSpeed } from '../physics'
 import { recommendShotAsync } from './client'
-import { pocketLabel } from './geometry'
+import { buildPostShotLayout } from './directPot'
+import { findFeasiblePocketGeometries, pocketLabel } from './geometry'
 import { formatRouteSummary } from './planSummary'
-import { ShotOverlay } from './ShotOverlay'
+import { ShotOverlay, type SandboxOverlayData } from './ShotOverlay'
 import type { ShotOptionKind, ShotRecommendation } from './types'
+
+const CLOTH_SPEED_STORAGE_KEY = 'pool_practice_cloth_speed_v1'
+
+function loadStoredClothSpeed(): ClothSpeed {
+  try {
+    const raw = localStorage.getItem(CLOTH_SPEED_STORAGE_KEY)
+    if (raw === 'slow' || raw === 'medium' || raw === 'fast') return raw
+  } catch {
+    // Ignore storage access errors
+  }
+  return 'medium'
+}
 
 export interface ShotHelperProps {
   /** Last edited layout preserved across tab switches */
@@ -70,6 +85,7 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
   )
   const [selectedBallId, setSelectedBallId] = useState<BallId | null>(null)
   const [ballInHand, setBallInHand] = useState(false)
+  const [clothSpeed, setClothSpeed] = useState<ClothSpeed>(() => loadStoredClothSpeed())
   const [recommendation, setRecommendation] = useState<ShotRecommendation | null>(null)
   const [selectedOptionId, setSelectedOptionId] = useState<ShotOptionKind | null>(null)
   const [planChoice, setPlanChoice] = useState<'primary' | 'alternative'>('primary')
@@ -81,9 +97,51 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
   const [saveName, setSaveName] = useState('')
   const [showSavedPanel, setShowSavedPanel] = useState(false)
 
+  // Interactive "What If I Play This Instead?" Shot Tester (Manual Sandbox) state
+  const [sandboxMode, setSandboxMode] = useState(false)
+  const [sandboxStrike, setSandboxStrike] = useState<CueStrike>({
+    tipsRight: 0,
+    tipsHigh: 0,
+    power: 4,
+  })
+  const [sandboxAimAngle, setSandboxAimAngle] = useState<number>(0)
+  const [sandboxAimOffsetDeg, setSandboxAimOffsetDeg] = useState<number>(0)
+  const [isDraggingAim, setIsDraggingAim] = useState(false)
+
   const tableSvgRef = useRef<SVGSVGElement | null>(null)
   const activeSearchIdRef = useRef(0)
   const lastAppliedExternalVersionRef = useRef(0)
+  const clothSpeedRef = useRef<ClothSpeed>(clothSpeed)
+  clothSpeedRef.current = clothSpeed
+
+  const runSearchForLayout = useCallback(
+    async (targetLayout: Layout, useBallInHand = false, speedOverride?: ClothSpeed) => {
+      const searchId = ++activeSearchIdRef.current
+      setIsSearching(true)
+      setSearchError(null)
+      setAdjustPrompt(null)
+      setSandboxMode(false)
+      try {
+        const rec = await recommendShotAsync(targetLayout, {
+          ballInHand: useBallInHand,
+          clothSpeed: speedOverride ?? clothSpeedRef.current,
+        })
+        if (activeSearchIdRef.current !== searchId) return
+        setRecommendation(rec)
+        setSelectedOptionId(rec.defaultOptionId ?? rec.shotOptions?.[0]?.id ?? null)
+        setPlanChoice('primary')
+        setActiveStepIndex(0)
+      } catch (err) {
+        if (activeSearchIdRef.current !== searchId) return
+        setSearchError(err instanceof Error ? err.message : 'Could not calculate shot')
+      } finally {
+        if (activeSearchIdRef.current === searchId) {
+          setIsSearching(false)
+        }
+      }
+    },
+    [],
+  )
 
   const layout = history.present
   const cueBall = getCueBall(layout)
@@ -99,7 +157,9 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
           null)
       : null
 
-  const isOptionSafetyOrBank = Boolean(activeOption && activeOption.id !== 'tough-cut')
+  const isOptionSafetyOrBank = Boolean(
+    activeOption && activeOption.id !== 'tough-cut' && activeOption.id !== 'run-out',
+  )
   const primaryFullPlan = activeOption
     ? (activeOption.fullPlan ?? [])
     : (recommendation?.fullPlan ?? [])
@@ -126,9 +186,136 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
     ? formatRouteSummary(primaryFirstStep, altFirstStep)
     : ''
 
-  // Table displays the real editable layout on normal Shot 1, or the simulated layout when previewing Shot 2+ or a Ball-in-Hand suggestion
+  // Table displays the real editable layout on normal Shot 1 (or in Sandbox mode), or simulated layout when previewing Shot 2+ / Ball in Hand
   const displayedLayout =
-    isPreviewingFutureShot || isPreviewingBallInHand ? activePlanStep.layoutBefore : layout
+    !sandboxMode && (isPreviewingFutureShot || isPreviewingBallInHand)
+      ? activePlanStep.layoutBefore
+      : layout
+
+  // Quick-aim pockets for the lowest ball in Sandbox mode
+  const sandboxQuickPockets = useMemo(() => {
+    if (!sandboxMode || !cueBall || !lowestBall) return []
+    return findFeasiblePocketGeometries(
+      cueBall.position,
+      lowestBall.position,
+      lowestBall.id,
+      layout,
+    )
+  }, [sandboxMode, cueBall, lowestBall, layout])
+
+  // Live physics simulation for the interactive What-If Shot Tester
+  const effectiveSandboxAim = sandboxAimAngle + (sandboxAimOffsetDeg * Math.PI) / 180
+  const sandboxOverlayData: SandboxOverlayData | null = useMemo(() => {
+    if (!sandboxMode || !cueBall) return null
+    const sim = simulate(layout, sandboxStrike, effectiveSandboxAim, {
+      recordPaths: true,
+      maxTimeSeconds: 10,
+      pathMinSpacing: 0.014,
+      clothSpeed,
+    })
+    const firstHitBall =
+      sim.firstHitBallId !== null
+        ? layout.balls.find((b) => b.id === sim.firstHitBallId)
+        : undefined
+    return {
+      sim,
+      aimAngle: effectiveSandboxAim,
+      cuePos: cueBall.position,
+      firstHitStartPos: firstHitBall?.position,
+      lowestBallId: lowestBall ? lowestBall.id : null,
+    }
+  }, [sandboxMode, cueBall, lowestBall, layout, sandboxStrike, effectiveSandboxAim, clothSpeed])
+
+  const handleChangeClothSpeed = (nextSpeed: ClothSpeed) => {
+    setClothSpeed(nextSpeed)
+    try {
+      localStorage.setItem(CLOTH_SPEED_STORAGE_KEY, nextSpeed)
+    } catch {
+      // Ignore storage errors
+    }
+    if (recommendation && !sandboxMode) {
+      setRecommendation(null)
+      setSelectedOptionId(null)
+      setPlanChoice('primary')
+      setActiveStepIndex(0)
+      setAdjustPrompt(
+        `Cloth speed changed to ${CLOTH_SPEED_PRESETS[nextSpeed].label}. Press Suggest a shot to recalculate for this table.`,
+      )
+    }
+  }
+
+  const pickDefaultSandboxAim = (targetLayout: Layout): number => {
+    const cb = getCueBall(targetLayout)
+    const lb = getLowestObjectBall(targetLayout)
+    if (!cb || !lb) return 0
+    const pots = findFeasiblePocketGeometries(cb.position, lb.position, lb.id, targetLayout)
+    if (pots.length > 0) return pots[0]!.aimAngle
+    return Math.atan2(lb.position.y - cb.position.y, lb.position.x - cb.position.x)
+  }
+
+  const handleToggleSandbox = () => {
+    if (sandboxMode) {
+      setSandboxMode(false)
+      setIsDraggingAim(false)
+      return
+    }
+    if (!cueBall) {
+      setAdjustPrompt('Place the cue ball on the table first to use the Shot Tester.')
+      return
+    }
+    const startAim =
+      activePlanStep?.aimAngle ??
+      activeOption?.aimAngle ??
+      recommendation?.aimAngle ??
+      pickDefaultSandboxAim(layout)
+    const startStrike =
+      activePlanStep?.strike ??
+      activeOption?.strike ??
+      recommendation?.strike ?? { tipsRight: 0, tipsHigh: 0, power: 4 }
+    setSandboxAimAngle(startAim)
+    setSandboxAimOffsetDeg(0)
+    setSandboxStrike({ ...startStrike })
+    setBallInHand(false)
+    setActiveStepIndex(0)
+    setAdjustPrompt(null)
+    setSandboxMode(true)
+  }
+
+  const handleTweakRecommendedInSandbox = () => {
+    if (!cueBall) return
+    const startAim =
+      activePlanStep?.aimAngle ??
+      activeOption?.aimAngle ??
+      recommendation?.aimAngle ??
+      pickDefaultSandboxAim(layout)
+    const startStrike =
+      activePlanStep?.strike ??
+      activeOption?.strike ??
+      recommendation?.strike ?? { tipsRight: 0, tipsHigh: 0, power: 4 }
+    setSandboxAimAngle(startAim)
+    setSandboxAimOffsetDeg(0)
+    setSandboxStrike({ ...startStrike })
+    setActiveStepIndex(0)
+    setAdjustPrompt(null)
+    setSandboxMode(true)
+  }
+
+  const aimSandboxTowardPoint = (pt: Point) => {
+    if (!cueBall) return
+    if (Math.hypot(pt.x - cueBall.position.x, pt.y - cueBall.position.y) < 0.02) return
+    const nextAngle = Math.atan2(pt.y - cueBall.position.y, pt.x - cueBall.position.x)
+    setSandboxAimAngle(nextAngle)
+    setSandboxAimOffsetDeg(0)
+  }
+
+  const handleApplySandboxResult = () => {
+    if (!sandboxOverlayData) return
+    const nextLayout = buildPostShotLayout(layout, sandboxOverlayData.sim)
+    commitLayout(nextLayout)
+    const nextAim = pickDefaultSandboxAim(nextLayout)
+    setSandboxAimAngle(nextAim)
+    setSandboxAimOffsetDeg(0)
+  }
 
   const isCloudSyncedLayouts = cloudSavedLayouts !== undefined
   const activeSavedLayouts = cloudSavedLayouts ?? savedLayouts
@@ -169,7 +356,13 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
         void runSearchForLayout(externalLayout, !hasCue)
       }
     }
-  }, [externalLayout, externalLayoutVersion, externalAutoSuggest, onConsumeExternalLayout])
+  }, [
+    externalLayout,
+    externalLayoutVersion,
+    externalAutoSuggest,
+    onConsumeExternalLayout,
+    runSearchForLayout,
+  ])
 
   const commitLayout = (next: Layout) => {
     setHistory((prev) => pushLayout(prev, next))
@@ -216,28 +409,6 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
     commitLayout({ balls: [] })
     setSelectedBallId(null)
     setAdjustPrompt(null)
-  }
-
-  const runSearchForLayout = async (targetLayout: Layout, useBallInHand = false) => {
-    const searchId = ++activeSearchIdRef.current
-    setIsSearching(true)
-    setSearchError(null)
-    setAdjustPrompt(null)
-    try {
-      const rec = await recommendShotAsync(targetLayout, { ballInHand: useBallInHand })
-      if (activeSearchIdRef.current !== searchId) return
-      setRecommendation(rec)
-      setSelectedOptionId(rec.defaultOptionId ?? rec.shotOptions?.[0]?.id ?? null)
-      setPlanChoice('primary')
-      setActiveStepIndex(0)
-    } catch (err) {
-      if (activeSearchIdRef.current !== searchId) return
-      setSearchError(err instanceof Error ? err.message : 'Could not calculate shot')
-    } finally {
-      if (activeSearchIdRef.current === searchId) {
-        setIsSearching(false)
-      }
-    }
   }
 
   const handleSuggestShot = () => {
@@ -417,6 +588,17 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
 
             <button
               type="button"
+              className={`btn ${sandboxMode ? 'btn-sandbox-active' : 'btn-secondary'}`}
+              onClick={handleToggleSandbox}
+              aria-pressed={sandboxMode}
+              disabled={!cueBall && !sandboxMode}
+              data-testid="sandbox-toggle-btn"
+            >
+              {sandboxMode ? '✓ Testing shot' : 'Test my shot'}
+            </button>
+
+            <button
+              type="button"
               className="btn btn-secondary"
               onClick={onOpenPhotoTracer}
               data-testid="open-photo-tracer-btn"
@@ -426,6 +608,23 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
           </div>
 
           <div className="toolbar-group">
+            <div className="cloth-speed-bar" role="group" aria-label="Cloth speed">
+              <span className="cloth-speed-label">Cloth:</span>
+              {(['slow', 'medium', 'fast'] as const).map((sp) => (
+                <button
+                  key={sp}
+                  type="button"
+                  className={`cloth-speed-btn ${clothSpeed === sp ? 'active' : ''}`}
+                  aria-pressed={clothSpeed === sp}
+                  title={CLOTH_SPEED_PRESETS[sp].description}
+                  onClick={() => handleChangeClothSpeed(sp)}
+                  data-testid={`cloth-speed-${sp}`}
+                >
+                  {CLOTH_SPEED_PRESETS[sp].label}
+                </button>
+              ))}
+            </div>
+
             <button
               type="button"
               className="btn btn-ghost"
@@ -490,18 +689,42 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
         <PoolTable
           layout={displayedLayout}
           svgRef={tableSvgRef}
-          readOnly={isPreviewingFutureShot}
+          readOnly={!sandboxMode && isPreviewingFutureShot}
           onChangeLive={handleLiveChange}
           onCommit={commitLayout}
           onRemoveBall={handleRemoveBall}
-          selectedBallId={isPreviewingFutureShot ? null : selectedBallId}
+          selectedBallId={!sandboxMode && isPreviewingFutureShot ? null : selectedBallId}
           onSelectBall={setSelectedBallId}
+          cursorClass={sandboxMode ? 'cursor-crosshair' : undefined}
+          onTablePointerDown={
+            sandboxMode
+              ? (pt) => {
+                  setIsDraggingAim(true)
+                  aimSandboxTowardPoint(pt)
+                }
+              : undefined
+          }
+          onTablePointerMove={
+            sandboxMode
+              ? (pt) => {
+                  if (isDraggingAim) aimSandboxTowardPoint(pt)
+                }
+              : undefined
+          }
+          onTablePointerUp={
+            sandboxMode
+              ? () => {
+                  setIsDraggingAim(false)
+                }
+              : undefined
+          }
           underlay={
             <ShotOverlay
               recommendation={recommendation}
               activeStepIndex={clampedStepIdx}
               planOverride={useAltPlan ? fullPlan : null}
               optionOverride={activeOption}
+              sandboxData={sandboxOverlayData}
             />
           }
           ariaLabel="Shot helper 9-foot pool table"
@@ -596,7 +819,7 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
 
       <aside className="side-panel" aria-label="Shot recommendation details">
         <div className="card recommendation-card" data-testid="recommendation-panel">
-          <h2>Shot Recommendation</h2>
+          <h2>{sandboxMode ? 'What-If Shot Tester' : 'Shot Recommendation'}</h2>
 
           {searchError && (
             <p className="alert-error" role="alert">
@@ -604,7 +827,141 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
             </p>
           )}
 
-          {!recommendation && !isSearching && (
+          {sandboxMode && sandboxOverlayData && (() => {
+            const sSim = sandboxOverlayData.sim
+            const lowestId = lowestBall?.id ?? null
+            const pottedObjs = sSim.pocketedBalls.filter((p) => p.id !== 'cue')
+            const hitLowestFirst = lowestId !== null && sSim.firstHitBallId === lowestId
+            const hasBall9 = layout.balls.some((b) => b.id === 9)
+            const hasBall10 = layout.balls.some((b) => b.id === 10)
+            const pottedEarlyNine =
+              hasBall9 && !hasBall10 && hitLowestFirst && pottedObjs.some((p) => p.id === 9)
+
+            let outcomeClass = 'sandbox-outcome-info'
+            let outcomeText = 'Aim on the table to see the simulated path.'
+            if (sSim.cueBallScratched) {
+              outcomeClass = 'sandbox-outcome-danger'
+              outcomeText = '⚠ Cue ball scratches!'
+            } else if (sSim.firstHitBallId === null) {
+              outcomeClass = 'sandbox-outcome-warn'
+              outcomeText = 'Missed all object balls'
+            } else if (!hitLowestFirst && lowestId !== null) {
+              outcomeClass = 'sandbox-outcome-danger'
+              outcomeText = `✗ Foul: hits the ${sSim.firstHitBallId}-ball before the ${lowestId}-ball`
+            } else if (pottedEarlyNine) {
+              outcomeClass = 'sandbox-outcome-success'
+              outcomeText = '✓ Early 9-ball win! Clean combo into the pocket!'
+            } else if (pottedObjs.length > 0) {
+              const summary = pottedObjs
+                .map((p) => `${p.id}-ball${p.pocketId ? ` (${pocketLabel(p.pocketId)})` : ''}`)
+                .join(', ')
+              outcomeClass = 'sandbox-outcome-success'
+              outcomeText = `✓ Clean pot: ${summary}`
+            } else if (!sSim.legalRailOrPotAfterHit) {
+              outcomeClass = 'sandbox-outcome-warn'
+              outcomeText = `✗ Foul: hits ${sSim.firstHitBallId}-ball, but no ball reaches a rail`
+            } else {
+              outcomeClass = 'sandbox-outcome-info'
+              outcomeText = `✓ Legal hit on the ${sSim.firstHitBallId}-ball · ${sSim.cueBallRailContacts} cue rail${sSim.cueBallRailContacts === 1 ? '' : 's'}`
+            }
+
+            return (
+              <div className="sandbox-panel" data-testid="sandbox-panel">
+                <p className="muted-text" style={{ marginTop: 0 }}>
+                  Click or drag anywhere on the table to aim, pick a pocket below, and tweak spin
+                  or power to test your own shot live ({CLOTH_SPEED_PRESETS[clothSpeed].label.toLowerCase()} cloth).
+                </p>
+
+                <div className={`sandbox-outcome ${outcomeClass}`} data-testid="sandbox-outcome">
+                  {outcomeText}
+                </div>
+
+                {sandboxQuickPockets.length > 0 && lowestBall && (
+                  <div className="sandbox-quick-aim">
+                    <span className="meta-label">Quick aim ({lowestBall.id}-ball)</span>
+                    <div className="quick-aim-chips">
+                      {sandboxQuickPockets.slice(0, 4).map((pg) => (
+                        <button
+                          key={pg.pocket.id}
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => {
+                            setSandboxAimAngle(pg.aimAngle)
+                            setSandboxAimOffsetDeg(0)
+                          }}
+                          data-testid={`quick-aim-${pg.pocket.id}`}
+                        >
+                          {pocketLabel(pg.pocket.id)} ({Math.round(pg.cutAngleDeg)}°)
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <SpinPowerDisplay
+                  strike={sandboxStrike}
+                  interactive
+                  onChange={setSandboxStrike}
+                />
+
+                {sSim.cueContactState && (
+                  <div className="sandbox-contact-row">
+                    <span className="meta-label">At impact:</span>
+                    <span
+                      className={`contact-state-pill contact-state-${sSim.cueContactState}`}
+                      data-testid="sandbox-contact-state"
+                    >
+                      {sSim.cueContactState === 'stun'
+                        ? 'Arrives stun (90° tangent)'
+                        : sSim.cueContactState === 'rolling'
+                          ? 'Arrives rolling (30° rule)'
+                          : sSim.cueContactState === 'follow'
+                            ? 'Arrives with follow (overspin)'
+                            : 'Arrives with draw (backspin)'}
+                    </span>
+                  </div>
+                )}
+
+                <label className="sandbox-aim-slider">
+                  <span className="meta-label">
+                    Fine aim adjustment: {sandboxAimOffsetDeg > 0 ? `+${sandboxAimOffsetDeg.toFixed(1)}°` : `${sandboxAimOffsetDeg.toFixed(1)}°`}
+                  </span>
+                  <input
+                    type="range"
+                    min={-3}
+                    max={3}
+                    step={0.2}
+                    value={sandboxAimOffsetDeg}
+                    onChange={(e) => setSandboxAimOffsetDeg(Number(e.target.value))}
+                    className="power-slider"
+                    data-testid="sandbox-aim-slider"
+                  />
+                </label>
+
+                <div className="toolbar-group" style={{ marginTop: '0.65rem' }}>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={handleApplySandboxResult}
+                    disabled={sSim.cueBallScratched}
+                    data-testid="sandbox-apply-btn"
+                  >
+                    Apply result to table
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => setSandboxMode(false)}
+                    data-testid="sandbox-exit-btn"
+                  >
+                    Back to Recommender
+                  </button>
+                </div>
+              </div>
+            )
+          })()}
+
+          {!sandboxMode && !recommendation && !isSearching && (
             <div className="empty-state">
               <p>
                 Arrange the cue ball and object balls on the 9 ft table, then press{' '}
@@ -618,7 +975,7 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
             </div>
           )}
 
-          {isSearching && (
+          {!sandboxMode && isSearching && (
             <div className="loading-state" role="status">
               <p>Running physics simulation…</p>
               <p className="muted-text">
@@ -627,7 +984,7 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
             </div>
           )}
 
-          {recommendation && !isSearching && (
+          {!sandboxMode && recommendation && !isSearching && (
             <div className="recommendation-body">
               {/* Tactical option tabs (Safety / 1-Rail Bank / Tough Cut) when no easy direct pot exists */}
               {shotOptions.length > 1 && activeOption && (
@@ -816,6 +1173,19 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
                   strike={displayedStrike}
                   contactState={displayedContactState}
                 />
+              )}
+
+              {cueBall && displayedStrike && !isPreviewingFutureShot && (
+                <div style={{ marginTop: '0.6rem' }}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={handleTweakRecommendedInSandbox}
+                    data-testid="tweak-shot-btn"
+                  >
+                    Tweak this shot in Shot Tester →
+                  </button>
+                </div>
               )}
 
               {activeStalledBallId !== null && (

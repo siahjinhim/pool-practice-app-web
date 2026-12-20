@@ -663,6 +663,130 @@ body {
   color: #fdba74;
 }
 
+.rec-badge-early-9,
+.rec-badge-combo {
+  background: rgba(251, 146, 60, 0.24);
+  color: #fed7aa;
+}
+
+.rec-badge-run-out {
+  background: rgba(34, 197, 94, 0.22);
+  color: #86efac;
+}
+
+.shot-option-early-9.active,
+.shot-option-combo.active {
+  border-color: #fb923c;
+  background: rgba(251, 146, 60, 0.18);
+}
+
+/* Cloth speed segmented toggle */
+.cloth-speed-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.22rem;
+  padding: 0.2rem 0.35rem;
+  border-radius: 9px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+.cloth-speed-label {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  padding: 0 0.25rem;
+}
+
+.cloth-speed-btn {
+  border: none;
+  border-radius: 7px;
+  padding: 0.32rem 0.55rem;
+  font-size: 0.8rem;
+  font-weight: 700;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.cloth-speed-btn.active {
+  background: rgba(56, 189, 248, 0.22);
+  color: #e0f2fe;
+}
+
+/* Interactive What-If Shot Tester (Manual Sandbox) */
+.btn-sandbox-active {
+  background: rgba(251, 191, 36, 0.2);
+  border: 1px solid #fbbf24;
+  color: #fef08a;
+}
+
+.cursor-crosshair {
+  cursor: crosshair;
+}
+
+.sandbox-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.7rem;
+}
+
+.sandbox-outcome {
+  padding: 0.55rem 0.75rem;
+  border-radius: 9px;
+  font-size: 0.9rem;
+  font-weight: 700;
+}
+
+.sandbox-outcome-success {
+  background: rgba(34, 197, 94, 0.18);
+  border: 1px solid rgba(34, 197, 94, 0.45);
+  color: #bbf7d0;
+}
+
+.sandbox-outcome-danger {
+  background: rgba(239, 68, 68, 0.18);
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  color: #fecaca;
+}
+
+.sandbox-outcome-warn {
+  background: rgba(234, 179, 8, 0.18);
+  border: 1px solid rgba(234, 179, 8, 0.45);
+  color: #fef08a;
+}
+
+.sandbox-outcome-info {
+  background: rgba(56, 189, 248, 0.15);
+  border: 1px solid rgba(56, 189, 248, 0.38);
+  color: #bae6fd;
+}
+
+.sandbox-quick-aim {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.quick-aim-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.sandbox-contact-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.sandbox-aim-slider {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
 .approx-note {
   margin: 0.85rem 0 0;
   font-size: 0.8rem;
