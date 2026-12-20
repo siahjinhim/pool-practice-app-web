@@ -22,7 +22,7 @@ import { PocketGeometry } from './vendor/pocketgeometry'
 import { Table } from './vendor/table'
 import { TableGeometry } from './vendor/tablegeometry'
 import { Vector3 } from './vendor/vec3'
-import type { SimulateOptions, SimulationEvent, SimulationResult } from './types'
+import type { CueContactState, SimulateOptions, SimulationEvent, SimulationResult } from './types'
 
 /** Original tailuge/billiards integration timestep (1 / 512 s) */
 export const SIMULATION_DT = 0.001953125
@@ -180,8 +180,15 @@ export function simulate(
   let prevOutcomeCount = 0
   let stoppedCleanly = true
   const pathEndedInPocket = new Array<boolean>(vendorBalls.length).fill(false)
+  let cueContactState: CueContactState | undefined
+  let cueContactRollRatio: number | undefined
 
   for (let step = 0; step < maxSteps; step++) {
+    const preCueVx = cueBall.vel.x
+    const preCueVy = cueBall.vel.y
+    const preCueWx = cueBall.rvel.x
+    const preCueWy = cueBall.rvel.y
+
     const ok = table.advance(SIMULATION_DT)
     if (!ok) {
       stoppedCleanly = false
@@ -189,6 +196,32 @@ export function simulate(
     }
 
     const hadNewEvent = table.outcome.length > prevOutcomeCount
+    if (hadNewEvent && cueContactState === undefined) {
+      for (let oi = prevOutcomeCount; oi < table.outcome.length; oi++) {
+        const o = table.outcome[oi]!
+        if (o.type === OutcomeType.Collision && (o.ballA.id === 0 || o.ballB.id === 0)) {
+          const speed = Math.hypot(preCueVx, preCueVy)
+          if (speed > 1e-5) {
+            // Pure rolling satisfies v = up x w * (-R) -> v_roll = R * (wy * ux - wx * uy)
+            const ux = preCueVx / speed
+            const uy = preCueVy / speed
+            const vRoll = POOL_PHYSICS_CONFIG.ballRadius * (preCueWy * ux - preCueWx * uy)
+            const ratio = vRoll / speed
+            cueContactRollRatio = ratio
+            if (ratio < -0.22) {
+              cueContactState = 'draw'
+            } else if (ratio <= 0.28) {
+              cueContactState = 'stun'
+            } else if (ratio <= 1.02) {
+              cueContactState = 'rolling'
+            } else {
+              cueContactState = 'follow'
+            }
+          }
+          break
+        }
+      }
+    }
     if (recordPaths) {
       for (let i = 0; i < vendorBalls.length; i++) {
         const b = vendorBalls[i]!
@@ -314,5 +347,7 @@ export function simulate(
     stoppedCleanly,
     strike,
     aimAngle,
+    cueContactState,
+    cueContactRollRatio,
   }
 }

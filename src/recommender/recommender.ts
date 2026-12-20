@@ -1,6 +1,5 @@
 import {
   cloneLayout,
-  describeSpin,
   getCueBall,
   getLowestObjectBall,
   getSortedObjectBalls,
@@ -10,17 +9,36 @@ import {
 import { simulate } from '../physics'
 import { recommendBallInHand } from './ballInHand'
 import { searchOneRailBank } from './banks'
-import { buildPostShotLayout, searchDirectPots, type DirectPotCandidate } from './directPot'
+import {
+  buildPostShotLayout,
+  isToughDirectPot,
+  searchDirectPots,
+  type DirectPotCandidate,
+} from './directPot'
 import { canCueReachTargetDirectly, dist, pocketLabel } from './geometry'
 import { searchOneRailKick, searchSimpleLegalHit, searchTwoRailKick } from './kicks'
 import { planRunout } from './lookahead'
+import {
+  formatRouteSummary,
+  getSpinFamily,
+  isMeaningfullyDifferentRoute,
+} from './planSummary'
 import {
   buildBankReason,
   buildDirectPotReason,
   buildKickReason,
   buildLegalHitReason,
+  buildSafetyReason,
 } from './reason'
-import type { AlternativeRunout, LookaheadStep, RecommendOptions, ShotRecommendation } from './types'
+import { searchSmartSafety, type SafetyCandidate } from './safety'
+import type {
+  AlternativeRunout,
+  LookaheadStep,
+  RecommendOptions,
+  ShotOption,
+  ShotOptionKind,
+  ShotRecommendation,
+} from './types'
 import { computeLandingZone } from './uncertainty'
 import { SHOT_WEIGHTS } from './weights'
 
@@ -47,6 +65,46 @@ function findGhostBallFromPath(
     }
   }
   return best
+}
+
+function buildSafetyOption(
+  layout: Layout,
+  lowestBallId: NonNullable<ReturnType<typeof getLowestObjectBall>>['id'],
+  safety: SafetyCandidate,
+): ShotOption {
+  const cueStop = safety.sim.finalPositions['cue']
+  const landing = cueStop
+    ? computeLandingZone(layout, safety.strike, safety.aimAngle, cueStop)
+    : undefined
+  const reason = buildSafetyReason(
+    lowestBallId,
+    safety.opponentSnookered,
+    safety.opponentHasDirectPot,
+    safety.separationM,
+  )
+  const metaTag = safety.opponentSnookered
+    ? 'Snooker'
+    : !safety.opponentHasDirectPot
+      ? `No pot · ${safety.separationM.toFixed(1)}m apart`
+      : `${safety.separationM.toFixed(1)}m apart`
+
+  return {
+    id: 'safety',
+    tabLabel: 'Safety',
+    badgeLabel: safety.opponentSnookered ? 'Safety · Snooker' : 'Safety · Distance',
+    meta: `${metaTag} · ${Math.round(safety.strike.power)}/10`,
+    headline: safety.opponentSnookered
+      ? `Play a snooker safety off the ${lowestBallId}-ball`
+      : `Play a distance safety off the ${lowestBallId}-ball`,
+    reason,
+    strike: safety.strike,
+    aimAngle: safety.aimAngle,
+    ghostBall: safety.ghostBall,
+    simulation: safety.sim,
+    landingZone: landing?.polygon,
+    contactState: safety.sim.cueContactState,
+    isPot: false,
+  }
 }
 
 /**
@@ -94,8 +152,8 @@ export function recommendShot(
     const directCandidates = searchDirectPots(layout, cueBall.position, lowestBall)
 
     if (directCandidates.length > 0) {
-      // Pick up to 3 spatially diverse Shot-1 finalists (different pockets or cue stops >= 15 cm apart)
-      // so beam search compares genuinely different routes (e.g. follow vs draw vs 1-rail)!
+      // Pick up to 3 genuinely diverse Shot-1 finalists (preferring different pockets, rails, or spin families)
+      // so beam search compares truly different routes (e.g. follow vs draw vs 1-rail)!
       const remainingAfterFirst = Math.max(0, sortedObjs.length - 1)
       const topCandidates: DirectPotCandidate[] = []
       const maxFinalists = isLastBall ? 1 : 3
@@ -105,12 +163,28 @@ export function recommendShot(
         const isDistinct =
           topCandidates.length === 0 ||
           topCandidates.every((prev) => {
-            const pStop = prev.sim.finalPositions['cue']
             if (prev.pocketGeom.pocket.id !== c.pocketGeom.pocket.id) return true
-            if (!cStop || !pStop) return true
-            return dist(cStop, pStop) >= 0.15
+            if (prev.sim.cueBallRailContacts !== c.sim.cueBallRailContacts) return true
+            if (getSpinFamily(prev.strike) !== getSpinFamily(c.strike)) return true
+            const pStop = prev.sim.finalPositions['cue']
+            if (cStop && pStop && dist(cStop, pStop) >= 0.25 && Math.abs(prev.strike.power - c.strike.power) >= 2) {
+              return true
+            }
+            return false
           })
         if (isDistinct) topCandidates.push(c)
+      }
+      // Fallback: if all direct candidates shared one spin/rail family, still allow a second spatially distinct finalist
+      if (topCandidates.length < 2 && !isLastBall) {
+        for (const c of directCandidates) {
+          if (topCandidates.includes(c)) continue
+          const cStop = c.sim.finalPositions['cue']
+          const pStop = topCandidates[0]!.sim.finalPositions['cue']
+          if (cStop && pStop && dist(cStop, pStop) >= 0.18) {
+            topCandidates.push(c)
+            break
+          }
+        }
       }
 
       const scoreWithRunout = (
@@ -191,6 +265,7 @@ export function recommendShot(
           reason,
           cueBallRailContacts: fullSim.cueBallRailContacts,
           isPot: true,
+          contactState: fullSim.cueContactState,
         }
         return { fullSim, landing, reason, step }
       }
@@ -200,21 +275,107 @@ export function recommendShot(
       const mainHydrated = hydrateFirstStep(winner, avoidedScratch, true)
       const fullPlan: LookaheadStep[] = [mainHydrated.step, ...winnerRunout.steps]
 
-      // Build optional Plan B (Alternative route) if a genuinely distinct second candidate is reasonable
+      // Build optional Plan B (Alternative route) ONLY if a genuinely distinct runner-up exists
       let alternativePlan: AlternativeRunout | null = null
-      const runnerUp = evaluated[1]
-      if (!isLastBall && runnerUp && runnerUp.cand.scratchRiskCount === 0) {
-        const altHydrated = hydrateFirstStep(runnerUp.cand, false, false)
-        const spinLabel = describeSpin(runnerUp.cand.strike.tipsRight, runnerUp.cand.strike.tipsHigh)
-        const railLabel =
-          altHydrated.fullSim.cueBallRailContacts === 0
-            ? 'no rails'
-            : `${altHydrated.fullSim.cueBallRailContacts} rail${altHydrated.fullSim.cueBallRailContacts > 1 ? 's' : ''}`
-        alternativePlan = {
-          summary: `${spinLabel}, ${railLabel}`,
-          fullPlan: [altHydrated.step, ...runnerUp.runout.steps],
-          stalledAtBallId: runnerUp.runout.stalledAtBallId,
-          totalScore: runnerUp.combinedScore,
+      if (!isLastBall) {
+        for (const runnerUp of evaluated.slice(1)) {
+          if (runnerUp.cand.scratchRiskCount > 0) continue
+          if (
+            runnerUp.combinedScore > bestEntry.combinedScore + 55 &&
+            runnerUp.runout.steps.length < winnerRunout.steps.length
+          ) {
+            continue
+          }
+          const altHydrated = hydrateFirstStep(runnerUp.cand, false, false)
+          if (!isMeaningfullyDifferentRoute(mainHydrated.step, altHydrated.step, false)) {
+            continue
+          }
+          alternativePlan = {
+            summary: formatRouteSummary(altHydrated.step, mainHydrated.step),
+            fullPlan: [altHydrated.step, ...runnerUp.runout.steps],
+            stalledAtBallId: runnerUp.runout.stalledAtBallId,
+            totalScore: runnerUp.combinedScore,
+          }
+          break
+        }
+      }
+
+      // Check whether this direct pot is a low-percentage tough cut (e.g. long thin cut down the rail)
+      // If so, also search for a Smart Safety and a kiss-free 1-Rail Bank so the player gets tactical choice tabs!
+      const isToughPot = isToughDirectPot(winner)
+      let shotOptions: ShotOption[] | undefined
+      let defaultOptionId: ShotOptionKind | undefined
+
+      if (isToughPot) {
+        const options: ShotOption[] = []
+        const safety = searchSmartSafety(
+          layout,
+          lowestBall.position,
+          lowestBall.id,
+          reachability.clearAimAngles,
+        )
+        if (safety) {
+          options.push(buildSafetyOption(layout, lowestBall.id, safety))
+        }
+
+        const bank = searchOneRailBank(layout, cueBall.position, lowestBall)
+        if (bank) {
+          const bankSim = simulate(layout, bank.strike, bank.aimAngle, {
+            recordPaths: true,
+            maxTimeSeconds: 12,
+          })
+          const bankCueStop = bankSim.finalPositions['cue']
+          const bankLanding = bankCueStop
+            ? computeLandingZone(layout, bank.strike, bank.aimAngle, bankCueStop)
+            : undefined
+          const bankReason = buildBankReason(
+            lowestBall.id,
+            bank.pocketId,
+            nextBallId,
+            bank.hasNextDirectPot,
+          )
+          options.push({
+            id: 'bank-1-rail',
+            tabLabel: '1-Rail Bank',
+            badgeLabel: '1-rail bank (approximate)',
+            meta: `${pocketLabel(bank.pocketId)} · ${Math.round(bank.strike.power)}/10`,
+            headline: `1-rail bank on the ${lowestBall.id}-ball into the ${pocketLabel(bank.pocketId)} (approximate)`,
+            reason: bankReason,
+            targetPocketId: bank.pocketId,
+            strike: bank.strike,
+            aimAngle: bank.aimAngle,
+            ghostBall: bank.ghostBall,
+            simulation: bankSim,
+            landingZone: bankLanding?.polygon,
+            contactState: bankSim.cueContactState,
+            isPot: true,
+          })
+        }
+
+        if (options.length > 0) {
+          options.push({
+            id: 'tough-cut',
+            tabLabel: 'Tough Cut',
+            badgeLabel: 'Low-percentage cut',
+            meta: `${Math.round(winner.pocketGeom.cutAngleDeg)}° cut · ${Math.round(winner.strike.power)}/10`,
+            headline: `Tough cut: pot the ${lowestBall.id}-ball into the ${pocketLabel(winner.pocketGeom.pocket.id)}`,
+            reason: mainHydrated.reason,
+            targetPocketId: winner.pocketGeom.pocket.id,
+            strike: winner.strike,
+            aimAngle: winner.aimAngle,
+            ghostBall: winner.pocketGeom.ghostBall,
+            simulation: mainHydrated.fullSim,
+            landingZone: mainHydrated.landing?.polygon,
+            contactState: mainHydrated.fullSim.cueContactState,
+            fullPlan,
+            stalledAtBallId: winnerRunout.stalledAtBallId,
+            isPot: true,
+          })
+          shotOptions = options
+          defaultOptionId =
+            safety && (safety.opponentSnookered || !safety.opponentHasDirectPot || safety.separationM >= 1.2)
+              ? 'safety'
+              : 'tough-cut'
         }
       }
 
@@ -234,6 +395,10 @@ export function recommendShot(
         fullPlan,
         stalledAtBallId: winnerRunout.stalledAtBallId,
         alternativePlan,
+        isToughPot,
+        shotOptions,
+        defaultOptionId,
+        contactState: mainHydrated.fullSim.cueContactState,
         computeTimeMs: nowMs() - start,
       }
     }
@@ -275,7 +440,39 @@ export function recommendShot(
         reason: mainReason,
         cueBallRailContacts: fullSim.cueBallRailContacts,
         isPot: true,
+        contactState: fullSim.cueContactState,
       }
+
+      const fullBankPlan = [firstStep, ...runout.steps]
+      const bankSafety = searchSmartSafety(
+        layout,
+        lowestBall.position,
+        lowestBall.id,
+        reachability.clearAimAngles,
+      )
+      const bankOptions: ShotOption[] | undefined = bankSafety
+        ? [
+            {
+              id: 'bank-1-rail',
+              tabLabel: '1-Rail Bank',
+              badgeLabel: '1-rail bank (approximate)',
+              meta: `${pocketLabel(bank.pocketId)} · ${Math.round(bank.strike.power)}/10`,
+              headline: `1-rail bank on the ${lowestBall.id}-ball into the ${pocketLabel(bank.pocketId)} (approximate)`,
+              reason: mainReason,
+              targetPocketId: bank.pocketId,
+              strike: bank.strike,
+              aimAngle: bank.aimAngle,
+              ghostBall: bank.ghostBall,
+              simulation: fullSim,
+              landingZone: landing?.polygon,
+              contactState: fullSim.cueContactState,
+              fullPlan: fullBankPlan,
+              stalledAtBallId: runout.stalledAtBallId,
+              isPot: true,
+            },
+            buildSafetyOption(layout, lowestBall.id, bankSafety),
+          ]
+        : undefined
 
       return {
         kind: 'bank-1-rail',
@@ -290,13 +487,41 @@ export function recommendShot(
         simulation: fullSim,
         landingZone: landing?.polygon,
         nextTwoBalls: runout.steps.slice(0, 2),
-        fullPlan: [firstStep, ...runout.steps],
+        fullPlan: fullBankPlan,
         stalledAtBallId: runout.stalledAtBallId,
+        shotOptions: bankOptions,
+        defaultOptionId: bankOptions ? 'bank-1-rail' : undefined,
+        contactState: fullSim.cueContactState,
         computeTimeMs: nowMs() - start,
       }
     }
 
-    // Step 2c: directly reachable, no clean direct pot or kiss-free bank -> simplest legal hit only
+    // Step 2c: directly reachable, no clean direct pot or kiss-free bank -> prefer Smart Safety, else simplest legal hit
+    const smartSafety = searchSmartSafety(
+      layout,
+      lowestBall.position,
+      lowestBall.id,
+      reachability.clearAimAngles,
+    )
+    if (smartSafety) {
+      const safetyOpt = buildSafetyOption(layout, lowestBall.id, smartSafety)
+      return {
+        kind: 'legal-hit-only',
+        label: `No good pot found — ${safetyOpt.headline.toLowerCase()}`,
+        reason: safetyOpt.reason,
+        isApproximate: true,
+        targetBallId: lowestBall.id,
+        strike: smartSafety.strike,
+        aimAngle: smartSafety.aimAngle,
+        ghostBall: smartSafety.ghostBall,
+        simulation: smartSafety.sim,
+        landingZone: safetyOpt.landingZone,
+        contactState: smartSafety.sim.cueContactState,
+        nextTwoBalls: [],
+        computeTimeMs: nowMs() - start,
+      }
+    }
+
     const legalHit = searchSimpleLegalHit(
       layout,
       cueBall.position,
@@ -327,6 +552,7 @@ export function recommendShot(
         ghostBall,
         simulation: fullSim,
         landingZone: landing?.polygon,
+        contactState: fullSim.cueContactState,
         nextTwoBalls: [],
         computeTimeMs: nowMs() - start,
       }
@@ -366,6 +592,7 @@ export function recommendShot(
       ghostBall,
       simulation: fullSim,
       landingZone: landing?.polygon,
+      contactState: fullSim.cueContactState,
       nextTwoBalls: [],
       computeTimeMs: nowMs() - start,
     }
@@ -394,6 +621,7 @@ export function recommendShot(
       ghostBall,
       simulation: fullSim,
       landingZone: landing?.polygon,
+      contactState: fullSim.cueContactState,
       nextTwoBalls: [],
       computeTimeMs: nowMs() - start,
     }

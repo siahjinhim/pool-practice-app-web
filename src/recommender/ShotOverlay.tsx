@@ -1,6 +1,7 @@
 import React from 'react'
 import { BALL_RADIUS, SVG_SCALE, getCueBall, tableToSvg, type Point } from '../table'
-import type { LookaheadStep, ShotRecommendation } from './types'
+import { normalizeAngle } from './geometry'
+import type { LookaheadStep, ShotOption, ShotRecommendation } from './types'
 
 function pointsToSvgPolyline(points: readonly Point[]): string {
   return points
@@ -17,6 +18,8 @@ export interface ShotOverlayProps {
   activeStepIndex?: number
   /** Optional override plan (used when toggling between Plan 1 and Plan 2) */
   planOverride?: LookaheadStep[] | null
+  /** Optional active tactical choice (Safety / 1-Rail Bank / Tough Cut) */
+  optionOverride?: ShotOption | null
 }
 
 /**
@@ -31,18 +34,24 @@ export const ShotOverlay: React.FC<ShotOverlayProps> = ({
   recommendation,
   activeStepIndex = 0,
   planOverride = null,
+  optionOverride = null,
 }) => {
   if (!recommendation || recommendation.kind === 'no-shot') {
     return null
   }
 
-  const fullPlan = planOverride && planOverride.length > 0 ? planOverride : recommendation.fullPlan
+  const fullPlan =
+    planOverride && planOverride.length > 0
+      ? planOverride
+      : optionOverride
+        ? (optionOverride.fullPlan ?? [])
+        : recommendation.fullPlan
   const activeStep =
     fullPlan && fullPlan.length > 0
       ? (fullPlan[Math.min(activeStepIndex, fullPlan.length - 1)] ?? null)
       : null
 
-  const sim = recommendation.simulation
+  const sim = optionOverride ? optionOverride.simulation : recommendation.simulation
   if (!activeStep && !sim) return null
 
   const cuePath = activeStep ? activeStep.cuePath : (sim?.paths['cue'] ?? [])
@@ -52,19 +61,67 @@ export const ShotOverlay: React.FC<ShotOverlayProps> = ({
       ? (sim?.paths[String(recommendation.targetBallId)] ?? [])
       : []
 
-  const ghostBall = activeStep ? activeStep.ghostBall : recommendation.ghostBall
-  const landingZone = activeStep ? activeStep.landingZone : recommendation.landingZone
+  const ghostBall = activeStep
+    ? activeStep.ghostBall
+    : optionOverride
+      ? optionOverride.ghostBall
+      : recommendation.ghostBall
+  const landingZone = activeStep
+    ? activeStep.landingZone
+    : optionOverride
+      ? optionOverride.landingZone
+      : recommendation.landingZone
   const cueStopPt = activeStep ? activeStep.finalCuePosition : sim?.finalPositions['cue']
 
   // Show up to the next 2 balls AFTER the currently viewed shot as visually lighter lines
   const followUps =
     fullPlan && fullPlan.length > 0
       ? fullPlan.slice(activeStepIndex + 1, activeStepIndex + 3)
-      : (recommendation.nextTwoBalls ?? []).slice(0, 2)
+      : optionOverride
+        ? []
+        : (recommendation.nextTwoBalls ?? []).slice(0, 2)
 
   const ballR = BALL_RADIUS * SVG_SCALE
   const ghostSvg = ghostBall ? tableToSvg(ghostBall) : null
   const cueStop = cueStopPt ? tableToSvg(cueStopPt) : null
+
+  // Compute faint 90-degree tangent reference line at the ghost ball so the player immediately sees
+  // whether the simulated cue path rides the tangent (stun), bends forward (rolling), or pulls back (draw).
+  let tangentLine: { start: Point; end: Point; labelPos: Point } | null = null
+  const objStart = objPath[0]
+  if (ghostBall && objStart && cuePath.length >= 2) {
+    const locDx = objStart.x - ghostBall.x
+    const locDy = objStart.y - ghostBall.y
+    const locDist = Math.hypot(locDx, locDy)
+    if (locDist > 1e-4) {
+      const locAngle = Math.atan2(locDy, locDx)
+      // Find cue-ball approach direction into the ghost ball
+      const cueStart = cuePath[0]!
+      const incomingAngle = Math.atan2(ghostBall.y - cueStart.y, ghostBall.x - cueStart.x)
+      const signedCut = normalizeAngle(incomingAngle - locAngle)
+      const cutDeg = (Math.abs(signedCut) * 180) / Math.PI
+      const primaryDir = signedCut >= 0 ? locAngle + Math.PI / 2 : locAngle - Math.PI / 2
+      const fwdLen = cutDeg < 2.5 ? 0.2 : 0.36
+      const backLen = cutDeg < 2.5 ? 0.2 : 0.12
+      const startPt: Point = {
+        x: ghostBall.x - Math.cos(primaryDir) * backLen,
+        y: ghostBall.y - Math.sin(primaryDir) * backLen,
+      }
+      const endPt: Point = {
+        x: ghostBall.x + Math.cos(primaryDir) * fwdLen,
+        y: ghostBall.y + Math.sin(primaryDir) * fwdLen,
+      }
+      const labelPt: Point = {
+        x: ghostBall.x + Math.cos(primaryDir) * (fwdLen + 0.055),
+        y: ghostBall.y + Math.sin(primaryDir) * (fwdLen + 0.055),
+      }
+      tangentLine = {
+        start: tableToSvg(startPt),
+        end: tableToSvg(endPt),
+        labelPos: tableToSvg(labelPt),
+      }
+    }
+  }
   const bihCuePos =
     recommendation.isBallInHand && activeStepIndex === 0
       ? (activeStep ? getCueBall(activeStep.layoutBefore)?.position : undefined) ??
@@ -188,7 +245,37 @@ export const ShotOverlay: React.FC<ShotOverlayProps> = ({
         />
       )}
 
-      {/* 5. Ghost ball position so the player knows where to aim */}
+      {/* 5. Faint 90-degree tangent reference tick at the ghost ball */}
+      {tangentLine && (
+        <g opacity={0.55} data-testid="tangent-line">
+          <line
+            x1={tangentLine.start.x}
+            y1={tangentLine.start.y}
+            x2={tangentLine.end.x}
+            y2={tangentLine.end.y}
+            stroke="#5eead4"
+            strokeWidth={4}
+            strokeDasharray="10 10"
+            strokeLinecap="round"
+          />
+          <text
+            x={tangentLine.labelPos.x}
+            y={tangentLine.labelPos.y + 8}
+            textAnchor="middle"
+            fontSize={24}
+            fontWeight="700"
+            fill="#99f6e4"
+            stroke="#06140f"
+            strokeWidth={4}
+            paintOrder="stroke"
+            fontFamily="system-ui, -apple-system, sans-serif"
+          >
+            90°
+          </text>
+        </g>
+      )}
+
+      {/* 6. Ghost ball position so the player knows where to aim */}
       {ghostSvg && (
         <g data-testid="ghost-ball">
           <circle

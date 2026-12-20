@@ -52,4 +52,12 @@ export const SEARCH_LIMITS = {
   perturbationPowerDelta: 0.35,
   perturbationSpinDelta: 0.3,
   perturbationAimDeltaRad: 0.005,
+  /** Thresholds marking a direct pot as a "low-percentage / tough cut" where a Safety option should also be offered */
+  toughPotLongCutDeg: 40,
+  toughPotLongObjDistM: 0.85,
+  toughPotLongCueDistM: 1.05,
+  toughPotThinCutDeg: 54,
+  toughPotThinObjDistM: 0.45,
+  toughPotSideAngleDeg: 40,
+  toughPotMinStaticDifficulty: 42,
 } as const

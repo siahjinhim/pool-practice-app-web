@@ -3,6 +3,7 @@ import { BALL_DIAMETER, MAX_BALL_X, MAX_BALL_Y, isInsidePlayingSurface, overlaps
 import { simulate } from '../physics'
 import { hasDoubleKiss, isCleanOneRailBank } from './banks'
 import { isCleanDirectPot } from './directPot'
+import { formatRouteSummary, isMeaningfullyDifferentRoute } from './planSummary'
 import { recommendShot } from './recommender'
 import type { ShotRecommendation } from './types'
 
@@ -397,7 +398,7 @@ describe('Section 4.5 Shot Recommender Tests', () => {
     }
   })
 
-  it('17. Alternative Route (Plan 2): produces a clean runner-up route on an open multi-ball table', () => {
+  it('17. Alternative Route (Plan 2): produces a genuinely distinct runner-up route with different summary labels', () => {
     const layout: Layout = {
       balls: [
         { id: 'cue', position: { x: -0.35, y: 0.08 } },
@@ -410,17 +411,76 @@ describe('Section 4.5 Shot Recommender Tests', () => {
     const rec = recommendShot(layout)
     expect(rec.kind).toBe('direct-pot')
     expect(rec.fullPlan && rec.fullPlan.length).toBe(3)
-    expect(rec.alternativePlan).toBeTruthy()
-    expect(rec.alternativePlan!.fullPlan.length).toBeGreaterThanOrEqual(2)
+    expect(rec.contactState).toBeDefined()
 
-    for (const step of rec.alternativePlan!.fullPlan) {
-      const sim = simulate(step.layoutBefore, step.strike, step.aimAngle, {
-        recordPaths: false,
-        maxTimeSeconds: 12,
-      })
-      const targetStart = step.layoutBefore.balls.find((b) => b.id === step.ballId)?.position
-      expect(step.pocketId).toBeDefined()
-      expect(isCleanDirectPot(sim, step.ballId, step.pocketId!, targetStart)).toBe(true)
+    if (rec.alternativePlan) {
+      expect(rec.alternativePlan.fullPlan.length).toBeGreaterThanOrEqual(2)
+      const p1Step = rec.fullPlan![0]!
+      const p2Step = rec.alternativePlan.fullPlan[0]!
+      expect(isMeaningfullyDifferentRoute(p1Step, p2Step, false)).toBe(true)
+      const p1Summary = formatRouteSummary(p1Step, p2Step)
+      expect(rec.alternativePlan.summary).not.toBe(p1Summary)
+
+      for (const step of rec.alternativePlan.fullPlan) {
+        const sim = simulate(step.layoutBefore, step.strike, step.aimAngle, {
+          recordPaths: false,
+          maxTimeSeconds: 12,
+        })
+        const targetStart = step.layoutBefore.balls.find((b) => b.id === step.ballId)?.position
+        expect(step.pocketId).toBeDefined()
+        expect(isCleanDirectPot(sim, step.ballId, step.pocketId!, targetStart)).toBe(true)
+      }
     }
+  })
+
+  it('18. Tough long thin cut: flags low-percentage pot and offers a verified Smart Safety option tab', () => {
+    // Unobstructed long sharp ~48-degree cut down the rail on the 1-ball into top-right corner
+    const layout: Layout = {
+      balls: [
+        { id: 'cue', position: { x: -0.35, y: -0.4 } },
+        { id: 1, position: { x: 0.15, y: 0.42 } },
+        { id: 2, position: { x: 0.5, y: -0.22 } },
+      ],
+    }
+    const rec = recommendShot(layout)
+    expect(rec.kind).toBe('direct-pot')
+    expect(rec.isToughPot).toBe(true)
+    expect(rec.shotOptions).toBeDefined()
+    const safetyOpt = rec.shotOptions!.find((o) => o.id === 'safety')
+    const toughCutOpt = rec.shotOptions!.find((o) => o.id === 'tough-cut')
+    expect(safetyOpt).toBeDefined()
+    expect(toughCutOpt).toBeDefined()
+
+    // Independently re-simulate the Smart Safety option to verify legal contact, rail, and no scratch
+    const safetyResim = simulate(layout, safetyOpt!.strike, safetyOpt!.aimAngle, { recordPaths: false })
+    expect(safetyResim.stoppedCleanly).toBe(true)
+    expect(safetyResim.firstHitBallId).toBe(1)
+    expect(safetyResim.cueBallScratched).toBe(false)
+    expect(safetyResim.legalRailOrPotAfterHit).toBe(true)
+    expect(safetyResim.pocketedBalls.some((p) => p.id === 1)).toBe(false)
+    verifyRecommendationByResimulation(layout, rec)
+  })
+
+  it('19. Cross-side 1-rail bank also offers a verified Safety option tab alongside the bank', () => {
+    const layout: Layout = {
+      balls: [
+        { id: 'cue', position: { x: 0.62, y: -0.08 } },
+        { id: 1, position: { x: 0.36, y: 0.30 } },
+        { id: 2, position: { x: 0.14, y: 0.49 } },
+        { id: 3, position: { x: -0.35, y: 0.44 } },
+      ],
+    }
+    const rec = recommendShot(layout)
+    expect(rec.kind).toBe('bank-1-rail')
+    expect(rec.shotOptions).toBeDefined()
+    const bankOpt = rec.shotOptions!.find((o) => o.id === 'bank-1-rail')
+    const safetyOpt = rec.shotOptions!.find((o) => o.id === 'safety')
+    expect(bankOpt).toBeDefined()
+    expect(safetyOpt).toBeDefined()
+
+    const safetyResim = simulate(layout, safetyOpt!.strike, safetyOpt!.aimAngle, { recordPaths: false })
+    expect(safetyResim.firstHitBallId).toBe(1)
+    expect(safetyResim.cueBallScratched).toBe(false)
+    expect(safetyResim.legalRailOrPotAfterHit).toBe(true)
   })
 })

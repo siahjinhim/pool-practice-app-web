@@ -5,7 +5,6 @@ import {
   SpinPowerDisplay,
   createLayoutHistory,
   createSavedLayoutRecord,
-  describeSpin,
   getCueBall,
   getLowestObjectBall,
   getSortedObjectBalls,
@@ -24,8 +23,9 @@ import {
 } from '../table'
 import { recommendShotAsync } from './client'
 import { pocketLabel } from './geometry'
+import { formatRouteSummary } from './planSummary'
 import { ShotOverlay } from './ShotOverlay'
-import type { ShotRecommendation } from './types'
+import type { ShotOptionKind, ShotRecommendation } from './types'
 
 export interface ShotHelperProps {
   /** Last edited layout preserved across tab switches */
@@ -71,6 +71,7 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
   const [selectedBallId, setSelectedBallId] = useState<BallId | null>(null)
   const [ballInHand, setBallInHand] = useState(false)
   const [recommendation, setRecommendation] = useState<ShotRecommendation | null>(null)
+  const [selectedOptionId, setSelectedOptionId] = useState<ShotOptionKind | null>(null)
   const [planChoice, setPlanChoice] = useState<'primary' | 'alternative'>('primary')
   const [activeStepIndex, setActiveStepIndex] = useState(0)
   const [adjustPrompt, setAdjustPrompt] = useState<string | null>(null)
@@ -89,14 +90,28 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
   const lowestBall = getLowestObjectBall(layout)
   const totalObjectBalls = getSortedObjectBalls(layout).length
 
-  const primaryFullPlan = recommendation?.fullPlan ?? []
-  const altPlan = recommendation?.alternativePlan ?? null
+  const shotOptions = recommendation?.shotOptions ?? []
+  const activeOption =
+    shotOptions.length > 0
+      ? (shotOptions.find((o) => o.id === selectedOptionId) ??
+          shotOptions.find((o) => o.id === recommendation?.defaultOptionId) ??
+          shotOptions[0] ??
+          null)
+      : null
+
+  const isOptionSafetyOrBank = Boolean(activeOption && activeOption.id !== 'tough-cut')
+  const primaryFullPlan = activeOption
+    ? (activeOption.fullPlan ?? [])
+    : (recommendation?.fullPlan ?? [])
+  const altPlan = isOptionSafetyOrBank ? null : (recommendation?.alternativePlan ?? null)
   const hasAlternativePlan = Boolean(altPlan && altPlan.fullPlan.length > 0)
   const useAltPlan = planChoice === 'alternative' && hasAlternativePlan
   const fullPlan = useAltPlan ? altPlan!.fullPlan : primaryFullPlan
   const activeStalledBallId = useAltPlan
     ? (altPlan!.stalledAtBallId ?? null)
-    : (recommendation?.stalledAtBallId ?? null)
+    : activeOption
+      ? (activeOption.stalledAtBallId ?? null)
+      : (recommendation?.stalledAtBallId ?? null)
 
   const clampedStepIdx = fullPlan.length > 0 ? Math.min(activeStepIndex, fullPlan.length - 1) : 0
   const activePlanStep = fullPlan.length > 0 ? (fullPlan[clampedStepIdx] ?? null) : null
@@ -106,12 +121,9 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
   const totalPlanRails = fullPlan.reduce((sum, step) => sum + step.cueBallRailContacts, 0)
 
   const primaryFirstStep = primaryFullPlan[0]
+  const altFirstStep = altPlan?.fullPlan[0] ?? null
   const primarySummary = primaryFirstStep
-    ? `${describeSpin(primaryFirstStep.strike.tipsRight, primaryFirstStep.strike.tipsHigh)}, ${
-        primaryFirstStep.cueBallRailContacts === 0
-          ? 'no rails'
-          : `${primaryFirstStep.cueBallRailContacts} rail${primaryFirstStep.cueBallRailContacts > 1 ? 's' : ''}`
-      }`
+    ? formatRouteSummary(primaryFirstStep, altFirstStep)
     : ''
 
   // Table displays the real editable layout on normal Shot 1, or the simulated layout when previewing Shot 2+ or a Ball-in-Hand suggestion
@@ -145,6 +157,7 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
       const hasObj = Boolean(getLowestObjectBall(externalLayout))
       setHistory((prev) => pushLayout(prev, externalLayout))
       setRecommendation(null)
+      setSelectedOptionId(null)
       setPlanChoice('primary')
       setActiveStepIndex(0)
       setSelectedBallId(null)
@@ -214,6 +227,7 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
       const rec = await recommendShotAsync(targetLayout, { ballInHand: useBallInHand })
       if (activeSearchIdRef.current !== searchId) return
       setRecommendation(rec)
+      setSelectedOptionId(rec.defaultOptionId ?? rec.shotOptions?.[0]?.id ?? null)
       setPlanChoice('primary')
       setActiveStepIndex(0)
     } catch (err) {
@@ -345,13 +359,30 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
     }
   }
 
-  const displayedStrike = activePlanStep ? activePlanStep.strike : recommendation?.strike
+  const displayedStrike = activePlanStep
+    ? activePlanStep.strike
+    : activeOption
+      ? activeOption.strike
+      : recommendation?.strike
+  const displayedContactState = activePlanStep
+    ? activePlanStep.contactState
+    : activeOption
+      ? activeOption.contactState
+      : recommendation?.contactState
   const displayedHeadline = activePlanStep
-    ? clampedStepIdx === 0 && !useAltPlan && recommendation?.label
-      ? recommendation.label
-      : `${clampedStepIdx === 0 && recommendation?.isBallInHand ? 'Ball in hand: pot' : 'Pot'} the ${activePlanStep.ballId}-ball into the ${activePlanStep.pocketId ? pocketLabel(activePlanStep.pocketId) : 'pocket'}`
-    : recommendation?.label
-  const displayedReason = activePlanStep ? activePlanStep.reason : recommendation?.reason
+    ? clampedStepIdx === 0 && activeOption
+      ? activeOption.headline
+      : clampedStepIdx === 0 && !useAltPlan && recommendation?.label
+        ? recommendation.label
+        : `${clampedStepIdx === 0 && recommendation?.isBallInHand ? 'Ball in hand: pot' : 'Pot'} the ${activePlanStep.ballId}-ball into the ${activePlanStep.pocketId ? pocketLabel(activePlanStep.pocketId) : 'pocket'}`
+    : activeOption
+      ? activeOption.headline
+      : recommendation?.label
+  const displayedReason = activePlanStep
+    ? activePlanStep.reason
+    : activeOption
+      ? activeOption.reason
+      : recommendation?.reason
 
   const canSuggest = Boolean(lowestBall && (ballInHand || cueBall))
 
@@ -470,6 +501,7 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
               recommendation={recommendation}
               activeStepIndex={clampedStepIdx}
               planOverride={useAltPlan ? fullPlan : null}
+              optionOverride={activeOption}
             />
           }
           ariaLabel="Shot helper 9-foot pool table"
@@ -597,6 +629,38 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
 
           {recommendation && !isSearching && (
             <div className="recommendation-body">
+              {/* Tactical option tabs (Safety / 1-Rail Bank / Tough Cut) when no easy direct pot exists */}
+              {shotOptions.length > 1 && activeOption && (
+                <div
+                  className="shot-options-bar"
+                  role="tablist"
+                  aria-label="Tactical shot choices"
+                  data-testid="shot-options-bar"
+                >
+                  {shotOptions.map((opt) => {
+                    const isSelected = opt.id === activeOption.id
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={isSelected}
+                        className={`shot-option-btn shot-option-${opt.id} ${isSelected ? 'active' : ''}`}
+                        onClick={() => {
+                          setSelectedOptionId(opt.id)
+                          setPlanChoice('primary')
+                          setActiveStepIndex(0)
+                        }}
+                        data-testid={`shot-option-${opt.id}`}
+                      >
+                        <span className="shot-option-title">{opt.tabLabel}</span>
+                        <span className="shot-option-meta">{opt.meta}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              )}
+
               {/* Plan 1 (Best) vs Plan 2 (Alt) route comparison switcher */}
               {hasAlternativePlan && altPlan && (
                 <div
@@ -710,28 +774,33 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
                 </div>
               )}
 
-              <div className={`rec-badge rec-badge-${recommendation.kind}`} data-testid="rec-kind">
+              <div
+                className={`rec-badge rec-badge-${activeOption ? activeOption.id : recommendation.kind}`}
+                data-testid="rec-kind"
+              >
                 {isPreviewingFutureShot
                   ? `${useAltPlan ? 'Plan 2 · ' : ''}Planned Shot ${clampedStepIdx + 1}`
-                  : recommendation.isBallInHand
-                    ? recommendation.kind === 'bank-1-rail'
-                      ? 'Ball in hand · 1-rail bank (approx.)'
-                      : useAltPlan
-                        ? 'Plan 2 · Ball in hand'
-                        : 'Ball in hand'
-                    : recommendation.kind === 'direct-pot'
-                      ? useAltPlan
-                        ? 'Plan 2 · Alternative route'
-                        : 'Recommended pot'
-                      : recommendation.kind === 'bank-1-rail'
-                        ? '1-rail bank (approximate)'
-                        : recommendation.kind === 'kick-1-rail'
-                          ? '1-rail kick (approximate)'
-                          : recommendation.kind === 'kick-2-rail'
-                            ? '2-rail kick (approximate)'
-                            : recommendation.kind === 'legal-hit-only'
-                              ? 'Legal hit only'
-                              : 'No shot found'}
+                  : activeOption
+                    ? activeOption.badgeLabel
+                    : recommendation.isBallInHand
+                      ? recommendation.kind === 'bank-1-rail'
+                        ? 'Ball in hand · 1-rail bank (approx.)'
+                        : useAltPlan
+                          ? 'Plan 2 · Ball in hand'
+                          : 'Ball in hand'
+                      : recommendation.kind === 'direct-pot'
+                        ? useAltPlan
+                          ? 'Plan 2 · Alternative route'
+                          : 'Recommended pot'
+                        : recommendation.kind === 'bank-1-rail'
+                          ? '1-rail bank (approximate)'
+                          : recommendation.kind === 'kick-1-rail'
+                            ? '1-rail kick (approximate)'
+                            : recommendation.kind === 'kick-2-rail'
+                              ? '2-rail kick (approximate)'
+                              : recommendation.kind === 'legal-hit-only'
+                                ? 'Legal hit only'
+                                : 'No shot found'}
               </div>
 
               <h3 className="rec-headline" data-testid="rec-headline">
@@ -742,7 +811,12 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
                 {displayedReason}
               </p>
 
-              {displayedStrike && <SpinPowerDisplay strike={displayedStrike} />}
+              {displayedStrike && (
+                <SpinPowerDisplay
+                  strike={displayedStrike}
+                  contactState={displayedContactState}
+                />
+              )}
 
               {activeStalledBallId !== null && (
                 <p className="alert-warn" data-testid="stalled-warning">
@@ -753,7 +827,8 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
               )}
 
               {/* Post-shot progression buttons (after you try Shot 1 on the real table) */}
-              {(recommendation.kind === 'direct-pot' || recommendation.kind === 'bank-1-rail') &&
+              {(!activeOption || activeOption.isPot) &&
+                (recommendation.kind === 'direct-pot' || recommendation.kind === 'bank-1-rail') &&
                 fullPlan.length > 0 && (
                   <div className="after-shot-box" data-testid="after-shot-box">
                     <h4>After you shoot Shot 1</h4>
@@ -808,6 +883,9 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
                 </div>
                 <div className="legend-item">
                   <span className="legend-swatch swatch-ghost" /> Ghost ball aim point
+                </div>
+                <div className="legend-item">
+                  <span className="legend-swatch swatch-tangent" /> 90° tangent line
                 </div>
               </div>
 

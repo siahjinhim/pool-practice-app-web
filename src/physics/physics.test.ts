@@ -285,4 +285,44 @@ describe('Section 4.5 physics rules — no impossible reactions', () => {
       expect(resA.finalPositions['1'].y).toBeCloseTo(-resB.finalPositions['1'].y, 2)
     }
   })
+
+  it('11. Accurately classifies cue-ball contact state at impact (stun vs rolling vs draw vs follow)', () => {
+    // Soft centre-ball over 65 cm transitions to natural forward roll before contact
+    const longSoft: Layout = {
+      balls: [
+        { id: 'cue', position: { x: -0.45, y: 0 } },
+        { id: 1, position: { x: 0.2, y: 0 } },
+      ],
+    }
+    const resRolling = simulate(longSoft, { tipsRight: 0, tipsHigh: 0, power: 4 }, 0)
+    expect(resRolling.cueContactState).toBe('rolling')
+    expect(resRolling.cueContactRollRatio).toBeGreaterThan(0.75)
+
+    // Short firm centre-ball arrives sliding (stun at contact)
+    const shortFirm: Layout = {
+      balls: [
+        { id: 'cue', position: { x: 0.0, y: 0 } },
+        { id: 1, position: { x: 0.2, y: 0 } },
+      ],
+    }
+    const resStun = simulate(shortFirm, { tipsRight: 0, tipsHigh: 0, power: 7 }, 0)
+    expect(resStun.cueContactState).toBe('stun')
+    expect(Math.abs(resStun.cueContactRollRatio ?? 1)).toBeLessThanOrEqual(0.28)
+
+    // Strong low hit arrives with backspin (draw)
+    const resDraw = simulate(shortFirm, { tipsRight: 0, tipsHigh: -2.5, power: 6 }, 0)
+    expect(resDraw.cueContactState).toBe('draw')
+    expect(resDraw.cueContactRollRatio).toBeLessThan(-0.22)
+
+    // Close-range strong high hit arrives with true overspin (follow, > 102% natural roll)
+    const closeHigh: Layout = {
+      balls: [
+        { id: 'cue', position: { x: 0.0, y: 0 } },
+        { id: 1, position: { x: 0.08, y: 0 } },
+      ],
+    }
+    const resFollow = simulate(closeHigh, { tipsRight: 0, tipsHigh: 3, power: 7 }, 0)
+    expect(resFollow.cueContactState).toBe('follow')
+    expect(resFollow.cueContactRollRatio).toBeGreaterThan(1.02)
+  })
 })

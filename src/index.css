@@ -565,6 +565,104 @@ body {
   border: 2px dashed #ffffff;
 }
 
+.swatch-tangent {
+  border-top: 2px dashed #5eead4;
+}
+
+/* Cue-ball arrival contact state pill (stun vs rolling vs draw vs follow) */
+.contact-state-pill {
+  display: inline-block;
+  align-self: flex-start;
+  margin-top: 0.2rem;
+  padding: 0.14rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
+.contact-state-stun {
+  background: rgba(94, 234, 212, 0.18);
+  color: #5eead4;
+  border: 1px solid rgba(94, 234, 212, 0.35);
+}
+
+.contact-state-rolling {
+  background: rgba(56, 189, 248, 0.18);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.35);
+}
+
+.contact-state-follow {
+  background: rgba(250, 204, 21, 0.18);
+  color: #fde047;
+  border: 1px solid rgba(250, 204, 21, 0.35);
+}
+
+.contact-state-draw {
+  background: rgba(244, 114, 182, 0.18);
+  color: #f9a8d4;
+  border: 1px solid rgba(244, 114, 182, 0.35);
+}
+
+/* Tactical shot choices (Safety / 1-Rail Bank / Tough Cut) */
+.shot-options-bar {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(110px, 1fr));
+  gap: 0.45rem;
+  margin-bottom: 0.7rem;
+}
+
+.shot-option-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.12rem;
+  padding: 0.48rem 0.65rem;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.shot-option-btn:hover {
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.shot-option-btn.active {
+  border-color: var(--accent);
+  background: rgba(250, 204, 21, 0.14);
+}
+
+.shot-option-safety.active {
+  border-color: #38bdf8;
+  background: rgba(56, 189, 248, 0.18);
+}
+
+.shot-option-title {
+  font-size: 0.84rem;
+  font-weight: 800;
+}
+
+.shot-option-meta {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  line-height: 1.25;
+}
+
+.rec-badge-safety {
+  background: rgba(56, 189, 248, 0.22);
+  color: #7dd3fc;
+}
+
+.rec-badge-tough-cut {
+  background: rgba(249, 115, 22, 0.22);
+  color: #fdba74;
+}
+
 .approx-note {
   margin: 0.85rem 0 0;
   font-size: 0.8rem;

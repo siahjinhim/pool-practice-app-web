@@ -5,7 +5,6 @@ import {
   POCKETS,
   POCKET_AIM_TARGETS,
   cloneLayout,
-  describeSpin,
   getSortedObjectBalls,
   isInsidePlayingSurface,
   overlapsAny,
@@ -28,6 +27,7 @@ import {
   pocketLabel,
 } from './geometry'
 import { planRunout } from './lookahead'
+import { formatRouteSummary, getSpinFamily, isMeaningfullyDifferentRoute } from './planSummary'
 import { buildBallInHandReason, buildBankReason } from './reason'
 import type { AlternativeRunout, LookaheadStep, ShotRecommendation } from './types'
 import { computeLandingZone } from './uncertainty'
@@ -269,9 +269,11 @@ export function recommendBallInHand(layout: Layout, startTimeMs: number): ShotRe
         finalists.length === 0 ||
         finalists.every((prev) => {
           if (prev.seed.pocketId !== c.seed.pocketId) return true
-          if (dist(prev.seed.cuePos, c.seed.cuePos) >= 0.14) return true
+          if (prev.sim.cueBallRailContacts !== c.sim.cueBallRailContacts) return true
+          if (getSpinFamily(prev.strike) !== getSpinFamily(c.strike)) return true
+          if (dist(prev.seed.cuePos, c.seed.cuePos) >= 0.24) return true
           const pStop = prev.sim.finalPositions['cue']
-          if (cStop && pStop && dist(cStop, pStop) >= 0.14) return true
+          if (cStop && pStop && dist(cStop, pStop) >= 0.24) return true
           return false
         })
       if (isDistinct) finalists.push(c)
@@ -348,6 +350,7 @@ export function recommendBallInHand(layout: Layout, startTimeMs: number): ShotRe
         reason,
         cueBallRailContacts: fullSim.cueBallRailContacts,
         isPot: true,
+        contactState: fullSim.cueContactState,
       }
       return { fullSim, landing, reason, step }
     }
@@ -356,19 +359,26 @@ export function recommendBallInHand(layout: Layout, startTimeMs: number): ShotRe
     const fullPlan: LookaheadStep[] = [mainHydrated.step, ...winnerRunout.steps]
 
     let alternativePlan: AlternativeRunout | null = null
-    const runnerUp = evaluated[1]
-    if (!isLastBall && runnerUp && runnerUp.cand.scratchRiskCount === 0) {
-      const altHydrated = hydrateBihFirst(runnerUp.cand, false)
-      const spinLabel = describeSpin(runnerUp.cand.strike.tipsRight, runnerUp.cand.strike.tipsHigh)
-      const railLabel =
-        altHydrated.fullSim.cueBallRailContacts === 0
-          ? 'no rails'
-          : `${altHydrated.fullSim.cueBallRailContacts} rail${altHydrated.fullSim.cueBallRailContacts > 1 ? 's' : ''}`
-      alternativePlan = {
-        summary: `${spinLabel}, ${railLabel}`,
-        fullPlan: [altHydrated.step, ...runnerUp.runout.steps],
-        stalledAtBallId: runnerUp.runout.stalledAtBallId,
-        totalScore: runnerUp.combined,
+    if (!isLastBall) {
+      for (const runnerUp of evaluated.slice(1)) {
+        if (runnerUp.cand.scratchRiskCount > 0) continue
+        if (
+          runnerUp.combined > bestEntry.combined + 55 &&
+          runnerUp.runout.steps.length < winnerRunout.steps.length
+        ) {
+          continue
+        }
+        const altHydrated = hydrateBihFirst(runnerUp.cand, false)
+        if (!isMeaningfullyDifferentRoute(mainHydrated.step, altHydrated.step, true)) {
+          continue
+        }
+        alternativePlan = {
+          summary: formatRouteSummary(altHydrated.step, mainHydrated.step),
+          fullPlan: [altHydrated.step, ...runnerUp.runout.steps],
+          stalledAtBallId: runnerUp.runout.stalledAtBallId,
+          totalScore: runnerUp.combined,
+        }
+        break
       }
     }
 
@@ -388,6 +398,7 @@ export function recommendBallInHand(layout: Layout, startTimeMs: number): ShotRe
       fullPlan,
       stalledAtBallId: winnerRunout.stalledAtBallId,
       alternativePlan,
+      contactState: mainHydrated.fullSim.cueContactState,
       isBallInHand: true,
       recommendedCuePosition: winner.seed.cuePos,
       computeTimeMs: nowMs() - startTimeMs,
@@ -442,6 +453,7 @@ export function recommendBallInHand(layout: Layout, startTimeMs: number): ShotRe
         reason,
         cueBallRailContacts: fullSim.cueBallRailContacts,
         isPot: true,
+        contactState: fullSim.cueContactState,
       }
       return {
         kind: 'bank-1-rail',
@@ -458,6 +470,7 @@ export function recommendBallInHand(layout: Layout, startTimeMs: number): ShotRe
         nextTwoBalls: runout.steps.slice(0, 2),
         fullPlan: [firstStep, ...runout.steps],
         stalledAtBallId: runout.stalledAtBallId,
+        contactState: fullSim.cueContactState,
         isBallInHand: true,
         recommendedCuePosition: spot,
         computeTimeMs: nowMs() - startTimeMs,

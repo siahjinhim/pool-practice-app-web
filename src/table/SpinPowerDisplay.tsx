@@ -2,11 +2,28 @@ import React from 'react'
 import { describePower, describeSpin } from './constants'
 import type { CueStrike } from './types'
 
+export type ContactStateLabel = 'draw' | 'stun' | 'rolling' | 'follow'
+
 export interface SpinPowerDisplayProps {
   strike: CueStrike
   interactive?: boolean
   onChange?: (next: CueStrike) => void
   compact?: boolean
+  /** Physics-verified arrival state of the cue ball at first contact with the object ball */
+  contactState?: ContactStateLabel
+}
+
+function describeContactState(state: ContactStateLabel): string {
+  switch (state) {
+    case 'stun':
+      return 'Arrives stun (90° tangent)'
+    case 'rolling':
+      return 'Arrives rolling (30° rule)'
+    case 'follow':
+      return 'Arrives with follow (overspin)'
+    case 'draw':
+      return 'Arrives with draw (backspin)'
+  }
 }
 
 const MAX_TIPS = 3
@@ -21,6 +38,7 @@ export const SpinPowerDisplay: React.FC<SpinPowerDisplayProps> = ({
   interactive = false,
   onChange,
   compact = false,
+  contactState,
 }) => {
   const size = compact ? 74 : 96
   const cx = size / 2
@@ -134,6 +152,14 @@ export const SpinPowerDisplay: React.FC<SpinPowerDisplayProps> = ({
           <span className="meta-value" data-testid="spin-text">
             {spinWords}
           </span>
+          {contactState && !interactive && (
+            <span
+              className={`contact-state-pill contact-state-${contactState}`}
+              data-testid="contact-state-badge"
+            >
+              {describeContactState(contactState)}
+            </span>
+          )}
         </div>
 
         <div className="spin-power-row">

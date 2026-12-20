@@ -2,6 +2,9 @@ import type { BallId, CueStrike, PocketId, Point } from '../table/types'
 
 export type SimulationEventType = 'collision' | 'cushion' | 'pot'
 
+/** Cue ball's vertical roll state at the instant it first contacts the target ball */
+export type CueContactState = 'draw' | 'stun' | 'rolling' | 'follow'
+
 export interface SimulationEvent {
   type: SimulationEventType
   /** Time in milliseconds since strike */
@@ -44,4 +47,8 @@ export interface SimulationResult {
   strike: CueStrike
   /** Aim angle in radians (+x = 0, +y = PI/2) */
   aimAngle: number
+  /** Exact cue-ball vertical roll state at first ball-ball contact */
+  cueContactState?: CueContactState
+  /** Roll ratio v_roll / |v| at first ball-ball contact (<0 draw, ~0 stun, ~1 natural roll, >1 follow) */
+  cueContactRollRatio?: number
 }

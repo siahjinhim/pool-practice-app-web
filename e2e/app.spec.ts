@@ -41,8 +41,10 @@ test.describe('Pool Practice App — End-to-End User Flows', () => {
     await expect(page.getByTestId('object-ball-path')).toBeVisible()
     await expect(page.getByTestId('cue-ball-path')).toBeVisible()
     await expect(page.getByTestId('ghost-ball')).toBeVisible()
+    await expect(page.getByTestId('tangent-line')).toBeVisible()
     await expect(page.getByTestId('landing-zone')).toBeVisible()
     await expect(page.getByTestId('spin-text')).not.toBeEmpty()
+    await expect(page.getByTestId('contact-state-badge')).toBeVisible()
     await expect(page.getByTestId('power-text')).toContainText('/10')
     await expect(page.getByTestId('rec-reason')).not.toBeEmpty()
 
@@ -50,6 +52,9 @@ test.describe('Pool Practice App — End-to-End User Flows', () => {
     await expect(page.getByTestId('runout-stepper')).toBeVisible()
     await expect(page.getByTestId('runout-summary')).toBeVisible()
     if ((await page.getByTestId('plan-variant-bar').count()) > 0) {
+      const p1Meta = await page.getByTestId('plan-variant-primary').locator('.plan-variant-meta').textContent()
+      const p2Meta = await page.getByTestId('plan-variant-alt').locator('.plan-variant-meta').textContent()
+      expect(p1Meta).not.toBe(p2Meta)
       await page.getByTestId('plan-variant-alt').click()
       await expect(page.getByTestId('rec-kind')).toContainText('Plan 2')
       await expect(page.getByTestId('cue-ball-path')).toBeVisible()

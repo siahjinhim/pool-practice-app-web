@@ -66,6 +66,27 @@ export function buildLegalHitReason(targetBallId: ObjectBallId): string {
   return `No clean direct pot on the ${targetBallId}-ball is available; showing the simplest legal contact that drives a ball to a rail.`
 }
 
+export function buildSafetyReason(
+  targetBallId: ObjectBallId,
+  opponentSnookered: boolean,
+  opponentHasDirectPot: boolean,
+  separationM: number,
+): string {
+  if (opponentSnookered) {
+    return `Plays a controlled safety on the ${targetBallId}-ball, hooking the opponent behind another ball with no direct line.`
+  }
+  if (!opponentHasDirectPot && separationM >= 1.3) {
+    return `Plays a distance safety on the ${targetBallId}-ball, separating cue ball and object ball to opposite ends with no direct pot.`
+  }
+  if (!opponentHasDirectPot) {
+    return `Plays a controlled safety on the ${targetBallId}-ball, leaving the opponent with no clean direct pot.`
+  }
+  if (separationM >= 1.25) {
+    return `Plays a simple safety on the ${targetBallId}-ball, sending the cue ball and object ball toward opposite ends to leave a tough long shot.`
+  }
+  return `Plays a controlled safety on the ${targetBallId}-ball, driving a ball to a rail while keeping the cue ball out of trouble.`
+}
+
 export function buildBankReason(
   targetBallId: ObjectBallId,
   pocketId: PocketId,

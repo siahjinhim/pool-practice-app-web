@@ -17,7 +17,7 @@ import {
   findFeasiblePocketGeometries,
   type PocketCandidateGeometry,
 } from './geometry'
-import { SHOT_WEIGHTS } from './weights'
+import { SEARCH_LIMITS, SHOT_WEIGHTS } from './weights'
 
 export interface DirectPotCandidate {
   pocketGeom: PocketCandidateGeometry
@@ -29,6 +29,32 @@ export interface DirectPotCandidate {
   hasNextDirectPot: boolean
   scratchRiskCount: number
   disturbedCount: number
+  marginPots: number
+}
+
+/**
+ * Determine whether a direct pot is a low-percentage / tough cut (e.g. long thin cut down a rail)
+ * where the player should also be offered a Smart Safety (and 1-Rail Bank if available).
+ */
+export function isToughDirectPot(cand: DirectPotCandidate): boolean {
+  const g = cand.pocketGeom
+  const L = SEARCH_LIMITS
+  if (
+    g.cutAngleDeg >= L.toughPotLongCutDeg &&
+    (g.objToPocketDist >= L.toughPotLongObjDistM || g.cueToGhostDist >= L.toughPotLongCueDistM)
+  ) {
+    return true
+  }
+  if (g.cutAngleDeg >= L.toughPotThinCutDeg && g.objToPocketDist >= L.toughPotThinObjDistM) {
+    return true
+  }
+  if (!g.pocket.isCorner && g.sidePocketAngleDeg >= L.toughPotSideAngleDeg) {
+    return true
+  }
+  if (cand.marginPots <= 1 && g.staticPotDifficulty >= L.toughPotMinStaticDifficulty) {
+    return true
+  }
+  return false
 }
 
 /**
@@ -345,6 +371,7 @@ export function searchDirectPots(
         hasNextDirectPot,
         scratchRiskCount: 0,
         disturbedCount,
+        marginPots: 0,
       })
     }
   }
@@ -382,6 +409,7 @@ export function searchDirectPots(
     }
 
     cand.scratchRiskCount = scratchRiskCount
+    cand.marginPots = marginPots
     const marginBonus = (marginPots / checks.length) * SHOT_WEIGHTS.potAimMarginBonus
     cand.finalScore =
       cand.preliminaryScore +

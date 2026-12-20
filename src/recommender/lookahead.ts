@@ -320,6 +320,7 @@ export function planRunout(
       reason,
       cueBallRailContacts: fullSim.cueBallRailContacts,
       isPot: true,
+      contactState: fullSim.cueContactState,
     }
   })
 

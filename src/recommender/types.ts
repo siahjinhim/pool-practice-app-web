@@ -1,5 +1,5 @@
 import type { CueStrike, Layout, ObjectBallId, PocketId, Point } from '../table/model'
-import type { SimulationResult } from '../physics'
+import type { CueContactState, SimulationResult } from '../physics'
 
 export type RecommendationKind =
   | 'direct-pot'
@@ -24,14 +24,39 @@ export interface LookaheadStep {
   reason: string
   cueBallRailContacts: number
   isPot: boolean
+  contactState?: CueContactState
 }
 
 export interface AlternativeRunout {
-  /** Short summary label, e.g. "Alternative route (draw / 1 rail)" */
+  /** Short summary label, e.g. "1 tip low, 5/10, 1 rail" */
   summary: string
   fullPlan: LookaheadStep[]
   stalledAtBallId: ObjectBallId | null
   totalScore: number
+}
+
+export type ShotOptionKind = 'safety' | 'bank-1-rail' | 'tough-cut'
+
+export interface ShotOption {
+  id: ShotOptionKind
+  /** Short tab label, e.g. "Safety", "1-Rail Bank", "Tough Cut" */
+  tabLabel: string
+  /** Badge label shown inside the recommendation card */
+  badgeLabel: string
+  /** Secondary subtitle shown inside the tab button */
+  meta: string
+  headline: string
+  reason: string
+  targetPocketId?: PocketId
+  strike: CueStrike
+  aimAngle: number
+  ghostBall?: Point
+  simulation: SimulationResult
+  landingZone?: Point[]
+  contactState?: CueContactState
+  fullPlan?: LookaheadStep[]
+  stalledAtBallId?: ObjectBallId | null
+  isPot: boolean
 }
 
 export interface ShotRecommendation {
@@ -64,6 +89,14 @@ export interface ShotRecommendation {
   stalledAtBallId?: ObjectBallId | null
   /** Optional genuinely distinct alternative full-table route (Plan B) so players can compare lines */
   alternativePlan?: AlternativeRunout | null
+  /** True when the best direct pot is a low-percentage tough cut (e.g. long thin cut down a rail) */
+  isToughPot?: boolean
+  /** Optional tactical choices (Safety / 1-Rail Bank / Tough Cut) when no easy direct pot exists */
+  shotOptions?: ShotOption[]
+  /** Default option tab ID to show in the UI when shotOptions are present */
+  defaultOptionId?: ShotOptionKind
+  /** Exact cue-ball roll state at first contact (stun vs rolling vs draw vs follow) */
+  contactState?: CueContactState
   /** True when the recommendation was computed with Ball in Hand */
   isBallInHand?: boolean
   /** Recommended cue-ball placement in metres when Ball in Hand is active */
