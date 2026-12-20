@@ -1,4 +1,4 @@
-import { SCHEMA_VERSION, type Layout, type SavedLayout } from './types'
+import { SCHEMA_VERSION, type Layout, type SavedLayout, type SavedLayoutSource } from './types'
 
 const STORAGE_KEY = 'pool-practice-app:saved-layouts:v1'
 
@@ -28,7 +28,11 @@ export function saveSavedLayouts(layouts: SavedLayout[]): void {
   localStorage.setItem(STORAGE_KEY, JSON.stringify(layouts))
 }
 
-export function createSavedLayoutRecord(name: string, layout: Layout): SavedLayout {
+export function createSavedLayoutRecord(
+  name: string,
+  layout: Layout,
+  source: SavedLayoutSource = 'manual',
+): SavedLayout {
   const now = new Date().toISOString()
   const id =
     typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -38,6 +42,7 @@ export function createSavedLayoutRecord(name: string, layout: Layout): SavedLayo
     schemaVersion: SCHEMA_VERSION,
     id,
     name: name.trim() || 'Untitled layout',
+    source,
     createdAt: now,
     updatedAt: now,
     layout: {

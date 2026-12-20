@@ -26,10 +26,14 @@ export interface CueStrike {
 
 export const SCHEMA_VERSION = 1
 
+export type SavedLayoutSource = 'manual' | 'photo-trace'
+
 export interface SavedLayout {
   schemaVersion: number
   id: string
   name: string
+  /** Whether this layout was placed manually or traced from a table photo (coordinates only, no photo saved) */
+  source?: SavedLayoutSource
   createdAt: string
   updatedAt: string
   layout: Layout

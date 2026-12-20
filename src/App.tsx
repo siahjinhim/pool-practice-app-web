@@ -1,5 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react'
-import type { Layout } from './table'
+import {
+  createSavedLayoutRecord,
+  loadSavedLayouts,
+  saveSavedLayouts,
+  type Layout,
+  type SavedLayout,
+} from './table'
 import { ShotHelper } from './recommender'
 import { DrillPlanner, type Drill, type DrillAttempt } from './drills'
 import { PhotoTracer } from './tracing'
@@ -7,12 +13,15 @@ import {
   ClubAccountPanel,
   addClubAttempt,
   claimOrFetchMembership,
+  deleteCloudSavedLayout,
   deleteClubAttempt,
   deleteClubDrill,
   exportAdminFullClubBackup,
+  fetchCloudSavedLayouts,
   fetchClubDrillsAndAttempts,
   getSupabaseClient,
   isCloudConfigured,
+  saveCloudSavedLayout,
   saveClubDrill,
   setClubFavourite,
   type ClubMemberProfile,
@@ -40,6 +49,7 @@ export const App: React.FC = () => {
   const [uninvitedEmail, setUninvitedEmail] = useState<string | null>(null)
   const [cloudDrills, setCloudDrills] = useState<Drill[] | undefined>(undefined)
   const [cloudAttempts, setCloudAttempts] = useState<DrillAttempt[] | undefined>(undefined)
+  const [cloudSavedLayouts, setCloudSavedLayouts] = useState<SavedLayout[] | undefined>(undefined)
 
   useEffect(() => {
     const onPrompt = (e: Event) => {
@@ -54,11 +64,16 @@ export const App: React.FC = () => {
     if (!profile) {
       setCloudDrills(undefined)
       setCloudAttempts(undefined)
+      setCloudSavedLayouts(undefined)
       return
     }
-    const { drills, attempts } = await fetchClubDrillsAndAttempts(profile.userId)
+    const [{ drills, attempts }, savedLayouts] = await Promise.all([
+      fetchClubDrillsAndAttempts(profile.userId),
+      fetchCloudSavedLayouts(profile.userId),
+    ])
     setCloudDrills(drills)
     setCloudAttempts(attempts)
+    setCloudSavedLayouts(savedLayouts)
   }, [])
 
   useEffect(() => {
@@ -73,6 +88,7 @@ export const App: React.FC = () => {
         setUninvitedEmail(null)
         setCloudDrills(undefined)
         setCloudAttempts(undefined)
+        setCloudSavedLayouts(undefined)
         return
       }
       try {
@@ -86,6 +102,7 @@ export const App: React.FC = () => {
           setUninvitedEmail(data.session.user.email ?? 'Signed-in account')
           setCloudDrills(undefined)
           setCloudAttempts(undefined)
+          setCloudSavedLayouts(undefined)
         }
       } catch {
         setClubProfile(null)
@@ -105,6 +122,30 @@ export const App: React.FC = () => {
     setExternalAutoSuggest(autoSuggest)
     setExternalLayoutVersion((v) => v + 1)
     setActiveTab('shot-helper')
+  }
+
+  /** Auto-save traced table coordinates (zero image data) so users can re-practice any previous traced table */
+  const handleApplyTracedLayout = (layout: Layout, autoSuggest: boolean) => {
+    if (layout.balls.length > 0) {
+      const stamp = new Date().toLocaleString(undefined, {
+        month: 'short',
+        day: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit',
+      })
+      const record = createSavedLayoutRecord(`Traced table · ${stamp}`, layout, 'photo-trace')
+      if (clubProfile) {
+        void saveCloudSavedLayout(record, clubProfile.userId)
+          .then(() => refreshCloudData(clubProfile))
+          .catch(() => {
+            // Fall back silently to local storage if offline
+            saveSavedLayouts([record, ...loadSavedLayouts()].slice(0, 50))
+          })
+      } else {
+        saveSavedLayouts([record, ...loadSavedLayouts()].slice(0, 50))
+      }
+    }
+    openLayoutInShotHelper(layout, autoSuggest)
   }
 
   const handleConsumeExternalLayout = useCallback(() => {
@@ -181,6 +222,23 @@ export const App: React.FC = () => {
             externalAutoSuggest={externalAutoSuggest}
             onConsumeExternalLayout={handleConsumeExternalLayout}
             onOpenPhotoTracer={() => setActiveTab('photo-trace')}
+            cloudSavedLayouts={cloudSavedLayouts}
+            onCloudSaveLayout={
+              clubProfile
+                ? async (record) => {
+                    await saveCloudSavedLayout(record, clubProfile.userId)
+                    await refreshCloudData(clubProfile)
+                  }
+                : undefined
+            }
+            onCloudDeleteLayout={
+              clubProfile
+                ? async (id) => {
+                    await deleteCloudSavedLayout(id)
+                    await refreshCloudData(clubProfile)
+                  }
+                : undefined
+            }
           />
         )}
 
@@ -250,8 +308,8 @@ export const App: React.FC = () => {
 
         {activeTab === 'photo-trace' && (
           <PhotoTracer
-            onApplyLayout={(layout) => openLayoutInShotHelper(layout, false)}
-            onApplyAndSuggest={(layout) => openLayoutInShotHelper(layout, true)}
+            onApplyLayout={(layout) => handleApplyTracedLayout(layout, false)}
+            onApplyAndSuggest={(layout) => handleApplyTracedLayout(layout, true)}
             onCancel={() => setActiveTab('shot-helper')}
           />
         )}

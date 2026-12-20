@@ -268,6 +268,12 @@ test.describe('Pool Practice App — End-to-End User Flows', () => {
     await expect(page.getByTestId('ball-cue')).toBeVisible()
     await expect(page.getByTestId('rec-headline')).toBeVisible({ timeout: 10000 })
 
+    // Traced layout should be automatically saved in Saved / Traced for re-practicing later
+    await page.getByTestId('saved-layouts-toggle').click()
+    await expect(page.getByTestId('saved-layouts-panel')).toBeVisible()
+    await expect(page.getByTestId('saved-layouts-panel')).toContainText('Traced')
+    await page.getByTestId('saved-layouts-toggle').click()
+
     // Switching tabs and coming back to Shot Helper should preserve the traced layout cleanly
     await page.getByTestId('nav-drills').click()
     await page.getByTestId('nav-shot-helper').click()

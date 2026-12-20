@@ -38,6 +38,10 @@ export interface ShotHelperProps {
   externalAutoSuggest?: boolean
   onConsumeExternalLayout?: () => void
   onOpenPhotoTracer: () => void
+  /** Optional synced cloud saved & traced table layouts (coordinates only) */
+  cloudSavedLayouts?: SavedLayout[]
+  onCloudSaveLayout?: (record: SavedLayout) => Promise<void>
+  onCloudDeleteLayout?: (id: string) => Promise<void>
 }
 
 const DEFAULT_SHOT_LAYOUT: Layout = {
@@ -57,6 +61,9 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
   externalAutoSuggest = false,
   onConsumeExternalLayout,
   onOpenPhotoTracer,
+  cloudSavedLayouts,
+  onCloudSaveLayout,
+  onCloudDeleteLayout,
 }) => {
   const [history, setHistory] = useState(() =>
     createLayoutHistory(initialLayout ?? DEFAULT_SHOT_LAYOUT),
@@ -110,6 +117,16 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
   // Table displays the real editable layout on normal Shot 1, or the simulated layout when previewing Shot 2+ or a Ball-in-Hand suggestion
   const displayedLayout =
     isPreviewingFutureShot || isPreviewingBallInHand ? activePlanStep.layoutBefore : layout
+
+  const isCloudSyncedLayouts = cloudSavedLayouts !== undefined
+  const activeSavedLayouts = cloudSavedLayouts ?? savedLayouts
+
+  // Refresh local saved/traced list whenever a traced photo pushes a new layout in offline mode
+  useEffect(() => {
+    if (!isCloudSyncedLayouts) {
+      setSavedLayouts(loadSavedLayouts())
+    }
+  }, [externalLayoutVersion, isCloudSyncedLayouts])
 
   // Sync current layout back to App so switching tabs never loses your table edits
   useEffect(() => {
@@ -287,23 +304,45 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
   const handleSaveCurrentLayout = (e: React.FormEvent) => {
     e.preventDefault()
     if (layout.balls.length === 0) return
-    const record = createSavedLayoutRecord(saveName || `Table (${layout.balls.length} balls)`, layout)
-    const next = [record, ...savedLayouts]
-    setSavedLayouts(next)
-    saveSavedLayouts(next)
+    const record = createSavedLayoutRecord(
+      saveName || `Table (${layout.balls.length} balls)`,
+      layout,
+      'manual',
+    )
+    if (onCloudSaveLayout) {
+      void onCloudSaveLayout(record).catch(() => {
+        const next = [record, ...savedLayouts]
+        setSavedLayouts(next)
+        saveSavedLayouts(next)
+      })
+    } else {
+      const next = [record, ...savedLayouts]
+      setSavedLayouts(next)
+      saveSavedLayouts(next)
+    }
     setSaveName('')
   }
 
-  const handleLoadSavedLayout = (saved: SavedLayout) => {
+  const handleLoadSavedLayout = (saved: SavedLayout, autoSuggest = false) => {
+    const hasCue = Boolean(getCueBall(saved.layout))
+    const hasObj = Boolean(getLowestObjectBall(saved.layout))
     commitLayout(saved.layout)
+    setBallInHand(!hasCue && hasObj)
     setAdjustPrompt(null)
     setShowSavedPanel(false)
+    if (autoSuggest && hasObj) {
+      void runSearchForLayout(saved.layout, !hasCue)
+    }
   }
 
   const handleDeleteSavedLayout = (id: string) => {
-    const next = savedLayouts.filter((s) => s.id !== id)
-    setSavedLayouts(next)
-    saveSavedLayouts(next)
+    if (onCloudDeleteLayout) {
+      void onCloudDeleteLayout(id)
+    } else {
+      const next = savedLayouts.filter((s) => s.id !== id)
+      setSavedLayouts(next)
+      saveSavedLayouts(next)
+    }
   }
 
   const displayedStrike = activePlanStep ? activePlanStep.strike : recommendation?.strike
@@ -389,7 +428,7 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
               onClick={() => setShowSavedPanel((v) => !v)}
               data-testid="saved-layouts-toggle"
             >
-              Saved ({savedLayouts.length})
+              Saved / Traced ({activeSavedLayouts.length})
             </button>
           </div>
         </div>
@@ -453,7 +492,12 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
 
         {showSavedPanel && (
           <div className="card saved-layouts-panel" data-testid="saved-layouts-panel">
-            <h3>Saved layouts</h3>
+            <h3>Saved &amp; Previous Traced Tables</h3>
+            <p className="muted-text" style={{ marginTop: 0, marginBottom: '0.6rem' }}>
+              {isCloudSyncedLayouts
+                ? 'Synced to your account across devices (ball positions only — no photos stored).'
+                : 'Saved on this device. Sign in on the Local / Club tab to sync traced tables across devices.'}
+            </p>
             <form onSubmit={handleSaveCurrentLayout} className="inline-form">
               <input
                 type="text"
@@ -470,20 +514,35 @@ export const ShotHelper: React.FC<ShotHelperProps> = ({
                 Save current
               </button>
             </form>
-            {savedLayouts.length === 0 ? (
-              <p className="muted-text">No saved layouts yet.</p>
+            {activeSavedLayouts.length === 0 ? (
+              <p className="muted-text">
+                No saved or traced tables yet. Trace a photo or save a table to practice it again
+                later.
+              </p>
             ) : (
               <ul className="saved-layouts-list">
-                {savedLayouts.map((s) => (
+                {activeSavedLayouts.map((s) => (
                   <li key={s.id} className="saved-layout-item">
                     <span>
+                      {s.source === 'photo-trace' && (
+                        <span className="pill pill-traced" style={{ marginRight: '0.45rem' }}>
+                          Traced
+                        </span>
+                      )}
                       <strong>{s.name}</strong> ({s.layout.balls.length} balls)
                     </span>
                     <div className="toolbar-group">
                       <button
                         type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={() => handleLoadSavedLayout(s, true)}
+                      >
+                        Practice
+                      </button>
+                      <button
+                        type="button"
                         className="btn btn-secondary btn-sm"
-                        onClick={() => handleLoadSavedLayout(s)}
+                        onClick={() => handleLoadSavedLayout(s, false)}
                       >
                         Load
                       </button>

@@ -52,6 +52,15 @@ export function canReadOrWriteAttempt(actor: ClubActor | null, attempt: AttemptA
   return attempt.userId === actor.userId
 }
 
+export function canReadOrWriteSavedLayout(
+  actor: ClubActor | null,
+  savedLayout: AttemptAccessTarget,
+): boolean {
+  if (!actor || !actor.activeMember) return false
+  // Saved & traced table layouts are strictly private to the user who created them
+  return savedLayout.userId === actor.userId
+}
+
 export function canManageInvites(actor: ClubActor | null): boolean {
   return Boolean(actor && actor.activeMember && actor.isAdmin)
 }

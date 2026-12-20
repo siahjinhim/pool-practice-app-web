@@ -6,6 +6,7 @@ import {
   type DrillAttempt,
   type ReferenceImage,
 } from '../drills'
+import { SCHEMA_VERSION, type Layout, type SavedLayout, type SavedLayoutSource } from '../table'
 import { getSupabaseClient } from './supabaseClient'
 
 export interface ClubMemberProfile {
@@ -53,6 +54,74 @@ interface DbAttemptRow {
   tries: number
   note: string
   created_at: string
+}
+
+interface DbSavedLayoutRow {
+  id: string
+  schema_version: number
+  user_id: string
+  name: string
+  source: SavedLayoutSource
+  layout: Layout
+  created_at: string
+  updated_at: string
+}
+
+export async function signInWithPassword(email: string, password: string): Promise<void> {
+  const supabase = getSupabaseClient()
+  if (!supabase) throw new Error('Online mode is not configured.')
+  const cleanEmail = email.trim().toLowerCase()
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    throw new Error('Enter a valid email address.')
+  }
+  if (!password) {
+    throw new Error('Enter your password.')
+  }
+  const { error } = await supabase.auth.signInWithPassword({
+    email: cleanEmail,
+    password,
+  })
+  if (error) throw error
+}
+
+export async function signUpWithPassword(
+  email: string,
+  password: string,
+  displayName: string,
+): Promise<{ needsEmailConfirmation: boolean }> {
+  const supabase = getSupabaseClient()
+  if (!supabase) throw new Error('Online mode is not configured.')
+  const cleanEmail = email.trim().toLowerCase()
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    throw new Error('Enter a valid email address.')
+  }
+  if (password.length < 6) {
+    throw new Error('Password must be at least 6 characters.')
+  }
+  const cleanName = displayName.trim() || cleanEmail.split('@')[0] || cleanEmail
+  const { data, error } = await supabase.auth.signUp({
+    email: cleanEmail,
+    password,
+    options: {
+      data: { full_name: cleanName },
+      emailRedirectTo: window.location.origin,
+    },
+  })
+  if (error) throw error
+  return { needsEmailConfirmation: !data.session }
+}
+
+export async function sendPasswordReset(email: string): Promise<void> {
+  const supabase = getSupabaseClient()
+  if (!supabase) throw new Error('Online mode is not configured.')
+  const cleanEmail = email.trim().toLowerCase()
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    throw new Error('Enter your email address first so we can send a reset link.')
+  }
+  const { error } = await supabase.auth.resetPasswordForEmail(cleanEmail, {
+    redirectTo: window.location.origin,
+  })
+  if (error) throw error
 }
 
 export async function signInWithGoogle(): Promise<void> {
@@ -179,15 +248,6 @@ export async function fetchClubDrillsAndAttempts(userId: string): Promise<{
   return { drills, attempts }
 }
 
-function dataUrlToBlob(dataUrl: string): Blob {
-  const [header, base64] = dataUrl.split(',')
-  const mime = header?.match(/data:([^;]+);/)?.[1] || 'image/jpeg'
-  const bin = atob(base64 || '')
-  const arr = new Uint8Array(bin.length)
-  for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i)
-  return new Blob([arr], { type: mime })
-}
-
 export async function saveClubDrill(
   drill: Drill,
   profile: ClubMemberProfile,
@@ -198,8 +258,8 @@ export async function saveClubDrill(
   const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(drill.id)
   const drillId = isUuid ? drill.id : crypto.randomUUID()
 
-  // First upsert the drill row so Storage RLS can verify ownership of drillId
-  const initialRow = {
+  // Store only lightweight JSON ball coordinates, paths, zones, and notes (zero image uploads to keep server storage tiny)
+  const row = {
     id: drillId,
     schema_version: DRILL_SCHEMA_VERSION,
     owner_id: profile.userId,
@@ -215,43 +275,95 @@ export async function saveClubDrill(
     notes: drill.notes,
     strike: drill.strike,
     goal: drill.goal,
-    reference_images: drill.referenceImages.map((img) => ({
-      ...img,
-      dataUrl: img.storagePath ? '' : img.dataUrl,
-    })),
+    reference_images: [] as ReferenceImage[],
     updated_at: new Date().toISOString(),
   }
 
-  const { error: upsertErr } = await supabase.from('drills').upsert(initialRow)
+  const { error: upsertErr } = await supabase.from('drills').upsert(row)
   if (upsertErr) throw upsertErr
 
-  // Upload any newly added data-URL images into private Storage bucket drill-images
-  const uploadedImages: ReferenceImage[] = []
-  let changedImages = false
-  for (const img of drill.referenceImages) {
-    if (!img.storagePath && img.dataUrl.startsWith('data:')) {
-      const storagePath = `${profile.userId}/${drillId}/${img.id}.jpg`
-      const blob = dataUrlToBlob(img.dataUrl)
-      const { error: uploadErr } = await supabase.storage
-        .from('drill-images')
-        .upload(storagePath, blob, { contentType: 'image/jpeg', upsert: true })
-      if (uploadErr) throw uploadErr
-      uploadedImages.push({ ...img, storagePath, dataUrl: '' })
-      changedImages = true
-    } else {
-      uploadedImages.push({ ...img, dataUrl: img.storagePath ? '' : img.dataUrl })
-    }
+  return {
+    ...drill,
+    id: drillId,
+    ownerId: profile.userId,
+    ownerName: profile.displayName,
+    referenceImages: [],
+  }
+}
+
+export async function fetchCloudSavedLayouts(userId: string): Promise<SavedLayout[]> {
+  const supabase = getSupabaseClient()
+  if (!supabase) return []
+
+  const { data, error } = await supabase
+    .from('saved_layouts')
+    .select('*')
+    .eq('user_id', userId)
+    .order('updated_at', { ascending: false })
+
+  if (error) {
+    // Gracefully handle projects where migration 0003 hasn't been run yet
+    if (error.code === '42P01' || error.code === 'PGRST205') return []
+    throw error
   }
 
-  if (changedImages) {
-    const { error: patchErr } = await supabase
-      .from('drills')
-      .update({ reference_images: uploadedImages })
-      .eq('id', drillId)
-    if (patchErr) throw patchErr
+  return ((data ?? []) as DbSavedLayoutRow[]).map((row) => ({
+    schemaVersion: row.schema_version || SCHEMA_VERSION,
+    id: row.id,
+    name: row.name,
+    source: row.source === 'photo-trace' ? 'photo-trace' : 'manual',
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    layout: {
+      balls: Array.isArray(row.layout?.balls) ? row.layout.balls : [],
+    },
+  }))
+}
+
+export async function saveCloudSavedLayout(
+  record: SavedLayout,
+  userId: string,
+): Promise<SavedLayout> {
+  const supabase = getSupabaseClient()
+  if (!supabase) throw new Error('Online mode is not configured.')
+
+  const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(record.id)
+  const id = isUuid ? record.id : crypto.randomUUID()
+  const now = new Date().toISOString()
+
+  // Coordinates only (no image bytes saved on the server)
+  const cleanLayout: Layout = {
+    balls: record.layout.balls.map((b) => ({
+      id: b.id,
+      position: { x: b.position.x, y: b.position.y },
+    })),
   }
 
-  return { ...drill, id: drillId, ownerId: profile.userId, ownerName: profile.displayName }
+  const { error } = await supabase.from('saved_layouts').upsert({
+    id,
+    schema_version: SCHEMA_VERSION,
+    user_id: userId,
+    name: record.name.trim() || 'Untitled layout',
+    source: record.source === 'photo-trace' ? 'photo-trace' : 'manual',
+    layout: cleanLayout,
+    created_at: record.createdAt || now,
+    updated_at: now,
+  })
+  if (error) throw error
+
+  return {
+    ...record,
+    id,
+    layout: cleanLayout,
+    updatedAt: now,
+  }
+}
+
+export async function deleteCloudSavedLayout(layoutId: string): Promise<void> {
+  const supabase = getSupabaseClient()
+  if (!supabase) return
+  const { error } = await supabase.from('saved_layouts').delete().eq('id', layoutId)
+  if (error) throw error
 }
 
 export async function deleteClubDrill(drillId: string): Promise<void> {
@@ -312,12 +424,13 @@ export async function deleteClubAttempt(attemptId: string): Promise<void> {
   if (error) throw error
 }
 
-/** Migrate local IndexedDB drills and attempts into the signed-in user's private cloud account */
+/** Migrate local IndexedDB drills, attempts, and saved/traced layouts into the signed-in user's private cloud account */
 export async function migrateLocalDrillsToCloud(
   localDrills: Drill[],
   localAttempts: DrillAttempt[],
   profile: ClubMemberProfile,
-): Promise<{ migratedDrills: number; migratedAttempts: number }> {
+  localSavedLayouts: SavedLayout[] = [],
+): Promise<{ migratedDrills: number; migratedAttempts: number; migratedLayouts: number }> {
   const idMap = new Map<string, string>()
   let migratedDrills = 0
 
@@ -338,7 +451,13 @@ export async function migrateLocalDrillsToCloud(
     migratedAttempts++
   }
 
-  return { migratedDrills, migratedAttempts }
+  let migratedLayouts = 0
+  for (const savedLayout of localSavedLayouts) {
+    await saveCloudSavedLayout(savedLayout, profile.userId)
+    migratedLayouts++
+  }
+
+  return { migratedDrills, migratedAttempts, migratedLayouts }
 }
 
 // --- Admin management functions ---

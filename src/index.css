@@ -853,6 +853,12 @@ body {
   text-transform: none;
 }
 
+.pill-traced {
+  background: rgba(56, 189, 248, 0.2);
+  color: #7dd3fc;
+  text-transform: none;
+}
+
 .drill-detail-stack {
   display: flex;
   flex-direction: column;
@@ -1275,6 +1281,46 @@ body {
 
 .club-panel {
   max-width: 760px;
+}
+
+.auth-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  max-width: 440px;
+  margin-top: 0.75rem;
+}
+
+.auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  color: var(--text-muted);
+  font-size: 0.82rem;
+  margin: 0.2rem 0;
+}
+
+.auth-divider::before,
+.auth-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--border);
 }
 
 /* Responsive Phone & Tablet Layout */

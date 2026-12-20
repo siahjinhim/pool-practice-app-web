@@ -8,6 +8,7 @@ import {
   canReadDrill,
   canReadDrillImage,
   canReadOrWriteAttempt,
+  canReadOrWriteSavedLayout,
   canUploadDrillImage,
   type ClubActor,
 } from './permissions'
@@ -21,6 +22,7 @@ describe('Section 6 Club Permissions & Supabase Migration Rules', () => {
   const alicePrivate = { ownerId: 'u-alice', visibility: 'private' as const }
   const alicePublic = { ownerId: 'u-alice', visibility: 'public' as const }
   const aliceAttempt = { userId: 'u-alice' }
+  const aliceSavedLayout = { userId: 'u-alice' }
 
   it('denies ALL access to anonymous visitors and uninvited Google accounts', () => {
     for (const actor of [null, uninvitedGoogleUser]) {
@@ -30,6 +32,7 @@ describe('Section 6 Club Permissions & Supabase Migration Rules', () => {
       expect(canDeleteDrill(actor, alicePublic)).toBe(false)
       expect(canReadDrillImage(actor, alicePublic)).toBe(false)
       expect(canReadOrWriteAttempt(actor, aliceAttempt)).toBe(false)
+      expect(canReadOrWriteSavedLayout(actor, aliceSavedLayout)).toBe(false)
     }
   })
 
@@ -40,6 +43,7 @@ describe('Section 6 Club Permissions & Supabase Migration Rules', () => {
     expect(canReadDrillImage(memberB, alicePrivate)).toBe(false)
     expect(canUploadDrillImage(memberB, alicePrivate)).toBe(false)
     expect(canReadOrWriteAttempt(memberB, aliceAttempt)).toBe(false)
+    expect(canReadOrWriteSavedLayout(memberB, aliceSavedLayout)).toBe(false)
   })
 
   it('lets Member B read public club drills and their images, but never edit or delete them', () => {
@@ -57,6 +61,7 @@ describe('Section 6 Club Permissions & Supabase Migration Rules', () => {
     expect(canDeleteDrill(memberA, alicePrivate)).toBe(true)
     expect(canUploadDrillImage(memberA, alicePrivate)).toBe(true)
     expect(canReadOrWriteAttempt(memberA, aliceAttempt)).toBe(true)
+    expect(canReadOrWriteSavedLayout(memberA, aliceSavedLayout)).toBe(true)
   })
 
   it('allows admin to delete drills, manage invites, and back up drills — but NOT edit others drills or read others attempts', () => {
@@ -67,6 +72,7 @@ describe('Section 6 Club Permissions & Supabase Migration Rules', () => {
     expect(canEditDrill(admin, alicePrivate)).toBe(false) // only creator can edit
     expect(canEditDrill(admin, alicePublic)).toBe(false)
     expect(canReadOrWriteAttempt(admin, aliceAttempt)).toBe(false) // attempts strictly private to owner
+    expect(canReadOrWriteSavedLayout(admin, aliceSavedLayout)).toBe(false) // saved/traced tables strictly private to owner
   })
 
   it('verifies SQL migrations enable RLS on every table, enforce private bucket, and define strict policies', () => {
@@ -76,6 +82,10 @@ describe('Section 6 Club Permissions & Supabase Migration Rules', () => {
     )
     const mig2 = fs.readFileSync(
       path.resolve('supabase/migrations/0002_storage_rules.sql'),
+      'utf8',
+    )
+    const mig3 = fs.readFileSync(
+      path.resolve('supabase/migrations/0003_saved_layouts_and_traced_tables.sql'),
       'utf8',
     )
 
@@ -99,5 +109,12 @@ describe('Section 6 Club Permissions & Supabase Migration Rules', () => {
     expect(mig2).toContain("'drill-images'")
     expect(mig2).toContain('false, -- NEVER public on the open internet')
     expect(mig2).toContain('public.is_active_club_member()')
+
+    // Saved & traced tables migration enforces RLS and strictly owner-only policies (coordinates only)
+    expect(mig3).toContain('alter table public.saved_layouts enable row level security')
+    expect(mig3).toMatch(/create policy "saved_layouts_select_own_only"[^;]*user_id = auth\.uid\(\)/)
+    expect(mig3).not.toMatch(/create policy "saved_layouts_select_own_only"[^;]*is_club_admin/)
+    expect(mig3).toMatch(/create policy "saved_layouts_insert_own_only"[^;]*user_id = auth\.uid\(\)/)
+    expect(mig3).toMatch(/create policy "saved_layouts_delete_own_only"[^;]*user_id = auth\.uid\(\)/)
   })
 })
