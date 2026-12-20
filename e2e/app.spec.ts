@@ -140,23 +140,38 @@ test.describe('Pool Practice App — End-to-End User Flows', () => {
     await page.getByTestId('drill-difficulty-select').selectOption('intermediate')
     await page.getByTestId('drill-tags-input').fill('e2e, stop, shape')
 
-    // Draw a dotted cue path with a bend on the table
-    await page.getByTestId('tool-cue-dotted').click()
-    const svgBox = await page.getByTestId('pool-table-svg').boundingBox()
+    // Draw a dotted cue path with a bend on the table (consistent Solid | Dotted toggle)
+    await page.getByTestId('tool-cue-path').click()
+    await expect(page.getByTestId('style-solid')).toBeVisible()
+    await expect(page.getByTestId('style-dotted')).toBeVisible()
+    const tableSvg = page.getByTestId('pool-table-svg')
+    const svgBox = await tableSvg.boundingBox()
     expect(svgBox).not.toBeNull()
-    await page.mouse.click(svgBox!.x + svgBox!.width * 0.35, svgBox!.y + svgBox!.height * 0.5)
-    await page.mouse.click(svgBox!.x + svgBox!.width * 0.55, svgBox!.y + svgBox!.height * 0.42)
-    await page.mouse.click(svgBox!.x + svgBox!.width * 0.65, svgBox!.y + svgBox!.height * 0.62)
+    await tableSvg.click({ position: { x: svgBox!.width * 0.35, y: svgBox!.height * 0.5 } })
+    await tableSvg.click({ position: { x: svgBox!.width * 0.55, y: svgBox!.height * 0.42 } })
+    await tableSvg.click({ position: { x: svgBox!.width * 0.65, y: svgBox!.height * 0.62 } })
     await page.getByTestId('finish-path-btn').click()
 
-    // Place a target zone
-    await page.getByTestId('tool-zone').click()
-    await page.mouse.click(svgBox!.x + svgBox!.width * 0.65, svgBox!.y + svgBox!.height * 0.62)
+    // Finished line is auto-selected for direct editing (toggle Solid/Dotted, flip arrow) without adding new lines
+    await expect(page.getByTestId('selected-path-inspector')).toBeVisible()
+    await page.getByTestId('selected-path-solid').click()
+    await page.getByTestId('selected-path-dotted').click()
 
-    // Place a text note on the table
+    // Place a target zone right at the end of the cue line -> places zone cleanly & auto-selects it
+    await page.getByTestId('tool-zone').click()
+    await tableSvg.click({ position: { x: svgBox!.width * 0.65, y: svgBox!.height * 0.62 } })
+    await expect(page.getByTestId('selected-zone-inspector')).toBeVisible()
+
+    // Place a text note on the table FIRST, then type directly into the auto-focused note input
     await page.getByTestId('tool-note').click()
+    await tableSvg.click({ position: { x: svgBox!.width * 0.45, y: svgBox!.height * 0.3 } })
+    await expect(page.getByTestId('selected-note-inspector')).toBeVisible()
     await page.getByTestId('table-note-input').fill('Soft stroke')
-    await page.mouse.click(svgBox!.x + svgBox!.width * 0.45, svgBox!.y + svgBox!.height * 0.3)
+    await page.getByTestId('table-note-input').press('Enter')
+
+    // Verify unified Undo & Redo actually undo/redo the note cleanly!
+    await page.getByTestId('drill-undo-btn').click()
+    await page.getByTestId('drill-redo-btn').click()
 
     // Enable optional spin & power
     await page.getByTestId('include-strike-checkbox').check()

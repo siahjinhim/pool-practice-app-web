@@ -1221,12 +1221,89 @@ body {
 .draw-tools-bar {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.45rem;
+  gap: 0.5rem;
   align-items: center;
-  padding: 0.6rem;
-  background: var(--surface);
+  padding: 0.55rem 0.65rem;
+  background: var(--surface-2);
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: 10px;
+  margin-bottom: 0.65rem;
+}
+
+.drill-canvas-card {
+  padding: 0.85rem;
+}
+
+.tool-palette-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  align-items: center;
+}
+
+.line-style-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.18rem;
+  padding: 0.18rem;
+  border-radius: 8px;
+  background: #0b1612;
+  border: 1px solid var(--border);
+}
+
+.line-style-btn {
+  border: none;
+  border-radius: 6px;
+  padding: 0.3rem 0.6rem;
+  font-size: 0.8rem;
+  font-weight: 700;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.line-style-btn.active {
+  background: rgba(56, 189, 248, 0.22);
+  color: #e0f2fe;
+}
+
+.drill-inspector-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.55rem;
+  min-height: 46px;
+  padding: 0.5rem 0.75rem;
+  margin-bottom: 0.7rem;
+  background: rgba(15, 29, 24, 0.88);
+  border: 1px solid rgba(56, 189, 248, 0.32);
+  border-radius: 10px;
+  font-size: 0.86rem;
+}
+
+.inspector-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+}
+
+.inspector-badge {
+  display: inline-block;
+  padding: 0.18rem 0.55rem;
+  border-radius: 999px;
+  background: rgba(250, 204, 21, 0.18);
+  color: #fde047;
+  font-size: 0.76rem;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.inspector-hint {
+  font-size: 0.8rem;
 }
 
 .tool-subbar {
