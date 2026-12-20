@@ -483,4 +483,52 @@ describe('Section 4.5 Shot Recommender Tests', () => {
     expect(safetyResim.cueBallScratched).toBe(false)
     expect(safetyResim.legalRailOrPotAfterHit).toBe(true)
   })
+
+  it('20. Smarter Kick Scoring: prefers short nearby-rail kick over super-long cross-table kick', () => {
+    // Cue ball and 1-ball both sit in the right half near the TOP rail (+y, midpoint x=0.55 well off the side pocket).
+    // Nearby top-rail 1-rail kick is ~0.95 m; bottom-rail or left-rail kicks are 2.0-3.2+ m.
+    const layout: Layout = {
+      balls: [
+        { id: 'cue', position: { x: 0.20, y: 0.32 } },
+        { id: 1, position: { x: 0.90, y: 0.32 } },
+        { id: 2, position: { x: 0.55, y: 0.32 } },
+        { id: 3, position: { x: 0.55, y: 0.24 } },
+        { id: 4, position: { x: 0.55, y: 0.40 } },
+      ],
+    }
+    const rec = recommendShot(layout)
+    expect(rec.kind).toBe('kick-1-rail')
+    verifyRecommendationByResimulation(layout, rec)
+    // Cue ball must use the nearby top rail (first cushion event = 'L', positive y), NOT bottom/end rail or knuckle!
+    const firstCushion = rec.simulation!.events.find(
+      (e) => e.type === 'cushion' && e.ballId === 'cue',
+    )
+    expect(firstCushion?.cushion).toBe('L')
+  })
+
+  it('21. Smarter Kick Scoring: avoids razor-thin blocker squeeze and chooses the wide-open rail', () => {
+    // Symmetric layout along y=0 in the right half (midpoint x=0.50 well clear of side pockets).
+    // Direct line is snookered; top-rail route has tight blockers narrowing the corridor,
+    // while bottom-rail route is completely wide open.
+    const layout: Layout = {
+      balls: [
+        { id: 'cue', position: { x: 0.15, y: 0.0 } },
+        { id: 1, position: { x: 0.85, y: 0.0 } },
+        { id: 2, position: { x: 0.50, y: 0.0 } },
+        { id: 3, position: { x: 0.50, y: 0.08 } },
+        { id: 4, position: { x: 0.50, y: -0.08 } },
+        // Guard tightly along the top-rail kick corridor (forces a razor-thin squeeze if going top)
+        { id: 5, position: { x: 0.35, y: 0.36 } },
+        { id: 6, position: { x: 0.65, y: 0.36 } },
+      ],
+    }
+    const rec = recommendShot(layout)
+    expect(rec.kind).toBe('kick-1-rail')
+    verifyRecommendationByResimulation(layout, rec)
+    // Must take the wide-open bottom rail ('l'), NOT squeeze between balls 5 & 6 off the top rail!
+    const firstCushion = rec.simulation!.events.find(
+      (e) => e.type === 'cushion' && e.ballId === 'cue',
+    )
+    expect(firstCushion?.cushion).toBe('l')
+  })
 })

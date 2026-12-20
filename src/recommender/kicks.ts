@@ -1,4 +1,5 @@
 import {
+  BALL_DIAMETER,
   BALL_RADIUS,
   HALF_LENGTH,
   HALF_WIDTH,
@@ -8,7 +9,7 @@ import {
   type Point,
 } from '../table/model'
 import { simulate, type SimulationResult } from '../physics'
-import { angleDiffRad } from './geometry'
+import { angleDiffRad, dist, pointToSegmentDistance } from './geometry'
 
 type RailId = 'top' | 'bottom' | 'left' | 'right'
 
@@ -37,6 +38,10 @@ export interface KickCandidate {
   aimAngle: number
   sim: SimulationResult
   pottedTarget: boolean
+  /** Exact cue-ball travel distance (metres) from start through rail(s) to first contact */
+  preHitDistM: number
+  /** Minimum edge-to-edge gap (metres) between cue ball path and any non-target blocking ball */
+  minBlockerClearanceM: number
   score: number
 }
 
@@ -63,31 +68,119 @@ function isLegalKick(
   for (const ev of sim.events) {
     if (ev.timeMs >= firstHitEv.timeMs) break
     if (ev.type === 'cushion' && ev.ballId === 'cue') {
+      // Never recommend kicking off a pocket jaw/knuckle — wildly unpredictable on a real table
+      if (ev.cushion === 'knuckle') return false
       preHitRails++
     }
   }
   return preHitRails >= minRailsBeforeHit && preHitRails <= maxRailsBeforeHit
 }
 
+/**
+ * Extract the cue ball's polyline from shot start up to first contact with `targetPos`,
+ * then measure total travel length and minimum edge-to-edge clearance past every blocking ball.
+ */
+function measurePreHitPathMetrics(
+  cuePath: readonly Point[],
+  layout: Layout,
+  targetPos: Point,
+  targetId: ObjectBallId,
+): { preHitDistM: number; minBlockerClearanceM: number } {
+  if (cuePath.length < 2) {
+    return { preHitDistM: 0, minBlockerClearanceM: 1 }
+  }
+
+  // Locate the point along cuePath where the cue ball first reaches contact distance (~2R) from targetPos
+  let contactIdx = cuePath.length - 1
+  let bestDistToTarget = Number.POSITIVE_INFINITY
+  const contactThreshold = BALL_DIAMETER + 0.025
+  let enteredContactBand = false
+
+  for (let i = 1; i < cuePath.length; i++) {
+    const d = dist(cuePath[i]!, targetPos)
+    if (d < bestDistToTarget) {
+      bestDistToTarget = d
+      contactIdx = i
+    }
+    if (d <= contactThreshold) {
+      enteredContactBand = true
+    } else if (enteredContactBand) {
+      // Cue ball has moved away after contacting targetPos -> stop slicing here
+      break
+    }
+  }
+
+  let preHitDistM = 0
+  for (let i = 1; i <= contactIdx; i++) {
+    preHitDistM += dist(cuePath[i - 1]!, cuePath[i]!)
+  }
+
+  // Measure minimum edge-to-edge clearance to every non-target blocking ball along the pre-hit path
+  let minBlockerClearanceM = 1.0
+  for (const b of layout.balls) {
+    if (b.id === 'cue' || b.id === targetId) continue
+    for (let i = 1; i <= contactIdx; i++) {
+      const { distance } = pointToSegmentDistance(b.position, cuePath[i - 1]!, cuePath[i]!)
+      const edgeGap = Math.max(0, distance - BALL_DIAMETER)
+      if (edgeGap < minBlockerClearanceM) {
+        minBlockerClearanceM = edgeGap
+      }
+    }
+  }
+
+  return { preHitDistM, minBlockerClearanceM }
+}
+
+/**
+ * Smooth, human-like penalty for squeezing past blocking balls on a kick shot:
+ * - >= 8 cm edge-to-edge gap: 0 penalty (wide open)
+ * - 4..8 cm gap: mild ramp (0..18 pts)
+ * - 1.5..4 cm gap: strong ramp (18..55 pts)
+ * - < 1.5 cm gap: heavy penalty (+55 pts — razor-thin needle-threader a human avoids!)
+ */
+function blockerClearancePenalty(gapM: number): number {
+  if (gapM >= 0.08) return 0
+  if (gapM >= 0.04) {
+    return ((0.08 - gapM) / 0.04) * 18
+  }
+  if (gapM >= 0.015) {
+    return 18 + ((0.04 - gapM) / 0.025) * 37
+  }
+  return 55 + ((0.015 - gapM) / 0.015) * 15
+}
+
 function scoreKick(
   sim: SimulationResult,
   strike: CueStrike,
   targetId: ObjectBallId,
-  aimMarginHits: number,
+  tightMarginHits: number,
+  wideMarginHits: number,
+  preHitDistM: number,
+  minBlockerClearanceM: number,
 ): { pottedTarget: boolean; score: number } {
   const pottedTarget = sim.pocketedBalls.some((p) => p.id === targetId)
-  // Pocketing target is a big bonus; wider margin (hitting cleanly even with ±0.6 deg error) is preferred
+  const clearancePen = blockerClearancePenalty(minBlockerClearanceM)
+  const distancePen = preHitDistM * 16
+
+  // Pocketing target is a big bonus; wide human aim forgiveness, short distance,
+  // generous clearance past blockers, controlled speed, and natural centre spin are strongly preferred.
   const score =
-    (pottedTarget ? -60 : 0) -
-    aimMarginHits * 15 +
-    strike.power * 3 +
-    Math.abs(strike.tipsRight) * 5 +
+    (pottedTarget ? -55 : 0) -
+    tightMarginHits * 11 -
+    wideMarginHits * 13 +
+    distancePen +
+    clearancePen +
+    Math.max(0, strike.power - 4) * 3.5 +
+    Math.abs(strike.tipsRight) * 7 +
     Math.abs(strike.tipsHigh) * 2
+
   return { pottedTarget, score }
 }
 
 /**
  * Search for a legal 1-rail kick onto `targetId` (Step 2b).
+ * Evaluates ALL 4 rails (sorted shortest-first) and penalizes long cross-table kicks
+ * and razor-thin squeezes past blocking balls so recommendations feel human and forgiving.
  */
 export function searchOneRailKick(
   layout: Layout,
@@ -103,16 +196,36 @@ export function searchOneRailKick(
     { power: 7, tipsHigh: 0, tipsRight: 0 },
   ]
 
+  // Sort rails by mirrored distance so nearby rails are explored first
+  const railsByDistance = [...ALL_RAILS]
+    .map((rail) => {
+      const mirrored = mirrorAcrossRail(targetPos, rail)
+      return {
+        rail,
+        mirrored,
+        mirrorDist: dist(cuePos, mirrored),
+      }
+    })
+    .sort((a, b) => a.mirrorDist - b.mirrorDist)
+
   let best: KickCandidate | null = null
 
-  for (const rail of ALL_RAILS) {
-    const mirrored = mirrorAcrossRail(targetPos, rail)
+  for (const { mirrored } of railsByDistance) {
     const idealAngle = Math.atan2(mirrored.y - cuePos.y, mirrored.x - cuePos.x)
-
-    // Sweep around ideal mirror angle to account for cushion restitution & friction
     const coarseDegs = [0, 2, -2, 4, -4, 6.5, -6.5, 9, -9, 12, -12]
+    let bestOnThisRail: KickCandidate | null = null
 
     for (const strike of strikes) {
+      // If a wide-open, forgiving centre-ball kick already succeeded on THIS rail, skip side-spin strikes here
+      if (
+        strike.tipsRight !== 0 &&
+        bestOnThisRail &&
+        bestOnThisRail.minBlockerClearanceM >= 0.08 &&
+        bestOnThisRail.score <= -10
+      ) {
+        continue
+      }
+
       for (const deg of coarseDegs) {
         const aim = idealAngle + (deg * Math.PI) / 180
         const sim = simulate(layout, strike, aim, {
@@ -121,23 +234,65 @@ export function searchOneRailKick(
         })
         if (!isLegalKick(sim, targetId, 1, 1)) continue
 
-        // Measure tolerance margin by testing ±0.01 rad (~0.57 deg)
-        let marginHits = 0
+        // Record pre-hit path for exact travel distance & blocker-clearance scoring
+        const pathSim = simulate(layout, strike, aim, {
+          recordPaths: true,
+          maxTimeSeconds: 10,
+          pathMinSpacing: 0.02,
+        })
+        const { preHitDistM, minBlockerClearanceM } = measurePreHitPathMetrics(
+          pathSim.paths['cue'] ?? [],
+          layout,
+          targetPos,
+          targetId,
+        )
+
+        // Measure both tight (±0.57°) and wide (±1.15°) human aim tolerance
+        let tightMarginHits = 0
+        let wideMarginHits = 0
         for (const da of [-0.01, 0.01]) {
           const check = simulate(layout, strike, aim + da, {
             recordPaths: false,
             maxTimeSeconds: 9,
           })
-          if (isLegalKick(check, targetId, 1, 1)) marginHits++
+          if (isLegalKick(check, targetId, 1, 1)) tightMarginHits++
+        }
+        if (tightMarginHits > 0) {
+          for (const da of [-0.02, 0.02]) {
+            const check = simulate(layout, strike, aim + da, {
+              recordPaths: false,
+              maxTimeSeconds: 9,
+            })
+            if (isLegalKick(check, targetId, 1, 1)) wideMarginHits++
+          }
         }
 
-        const { pottedTarget, score } = scoreKick(sim, strike, targetId, marginHits)
-        if (!best || score < best.score) {
-          best = { rails: 1, strike, aimAngle: aim, sim, pottedTarget, score }
+        const { pottedTarget, score } = scoreKick(
+          pathSim,
+          strike,
+          targetId,
+          tightMarginHits,
+          wideMarginHits,
+          preHitDistM,
+          minBlockerClearanceM,
+        )
+        const cand: KickCandidate = {
+          rails: 1,
+          strike,
+          aimAngle: aim,
+          sim: pathSim,
+          pottedTarget,
+          preHitDistM,
+          minBlockerClearanceM,
+          score,
+        }
+        if (!bestOnThisRail || cand.score < bestOnThisRail.score) {
+          bestOnThisRail = cand
+        }
+        if (!best || cand.score < best.score) {
+          best = cand
         }
       }
-      // If we already found a strong, forgiving 1-rail kick with centre spin, don't waste budget on side spin
-      if (best && best.score <= -25) break
     }
   }
 
@@ -146,6 +301,7 @@ export function searchOneRailKick(
 
 /**
  * Search for a legal 2-rail kick onto `targetId` (fallback in Step 2b when no 1-rail kick works).
+ * Explores shortest double-mirrored rail pairs first and evaluates distance + blocker clearance.
  */
 export function searchTwoRailKick(
   layout: Layout,
@@ -160,48 +316,97 @@ export function searchTwoRailKick(
     { power: 6, tipsHigh: 0, tipsRight: -1.5 },
   ]
 
-  let best: KickCandidate | null = null
-
+  // Build all 12 valid (r1 -> r2) rail pairs and sort by shortest mirrored travel distance first
+  const railPairs: { r1: RailId; r2: RailId; mirrored: Point; mirrorDist: number }[] = []
   for (const r1 of ALL_RAILS) {
     for (const r2 of ALL_RAILS) {
       if (r1 === r2) continue
-      // Double mirror: reflect target across second rail, then across first rail
       const m2 = mirrorAcrossRail(targetPos, r2)
       const m1 = mirrorAcrossRail(m2, r1)
-      const idealAngle = Math.atan2(m1.y - cuePos.y, m1.x - cuePos.x)
+      railPairs.push({ r1, r2, mirrored: m1, mirrorDist: dist(cuePos, m1) })
+    }
+  }
+  railPairs.sort((a, b) => a.mirrorDist - b.mirrorDist)
 
-      // Sweep coarse fan around double-mirrored line
-      const coarseDegs = [0, 3, -3, 6.5, -6.5, 10.5, -10.5]
-      for (const strike of strikes) {
-        for (const deg of coarseDegs) {
-          const aim = idealAngle + (deg * Math.PI) / 180
-          const sim = simulate(layout, strike, aim, {
+  let best: KickCandidate | null = null
+  let pairsWithLegalHits = 0
+
+  for (const { mirrored } of railPairs) {
+    const idealAngle = Math.atan2(mirrored.y - cuePos.y, mirrored.x - cuePos.x)
+    const coarseDegs = [0, 3, -3, 6.5, -6.5, 10.5, -10.5]
+    let hitOnThisPair = false
+
+    for (const strike of strikes) {
+      for (const deg of coarseDegs) {
+        const aim = idealAngle + (deg * Math.PI) / 180
+        const sim = simulate(layout, strike, aim, {
+          recordPaths: false,
+          maxTimeSeconds: 10,
+        })
+        if (!isLegalKick(sim, targetId, 2, 2)) continue
+        hitOnThisPair = true
+
+        const pathSim = simulate(layout, strike, aim, {
+          recordPaths: true,
+          maxTimeSeconds: 10,
+          pathMinSpacing: 0.025,
+        })
+        const { preHitDistM, minBlockerClearanceM } = measurePreHitPathMetrics(
+          pathSim.paths['cue'] ?? [],
+          layout,
+          targetPos,
+          targetId,
+        )
+
+        let tightMarginHits = 0
+        let wideMarginHits = 0
+        for (const da of [-0.008, 0.008]) {
+          const check = simulate(layout, strike, aim + da, {
             recordPaths: false,
-            maxTimeSeconds: 10,
+            maxTimeSeconds: 9,
           })
-          if (!isLegalKick(sim, targetId, 2, 2)) continue
-
-          let marginHits = 0
-          for (const da of [-0.008, 0.008]) {
+          if (isLegalKick(check, targetId, 2, 2)) tightMarginHits++
+        }
+        if (tightMarginHits >= 2) {
+          for (const da of [-0.016, 0.016]) {
             const check = simulate(layout, strike, aim + da, {
               recordPaths: false,
               maxTimeSeconds: 9,
             })
-            if (isLegalKick(check, targetId, 2, 2)) marginHits++
+            if (isLegalKick(check, targetId, 2, 2)) wideMarginHits++
           }
-
-          const { pottedTarget, score } = scoreKick(sim, strike, targetId, marginHits)
-          if (!best || score < best.score) {
-            best = { rails: 2, strike, aimAngle: aim, sim, pottedTarget, score }
-          }
-          // Good forgiving 2-rail kick found -> stop inner sweep
-          if (best && marginHits >= 2) break
         }
-        if (best && best.score <= -10) break
+
+        const { pottedTarget, score } = scoreKick(
+          pathSim,
+          strike,
+          targetId,
+          tightMarginHits,
+          wideMarginHits,
+          preHitDistM,
+          minBlockerClearanceM,
+        )
+        if (!best || score < best.score) {
+          best = {
+            rails: 2,
+            strike,
+            aimAngle: aim,
+            sim: pathSim,
+            pottedTarget,
+            preHitDistM,
+            minBlockerClearanceM,
+            score,
+          }
+        }
+        // Good forgiving, clear 2-rail kick found on this strike -> move to next pair
+        if (tightMarginHits >= 2 && minBlockerClearanceM >= 0.06) break
       }
-      if (best && best.score <= -10) break
+      if (hitOnThisPair && best && best.minBlockerClearanceM >= 0.06 && best.score <= 22) break
     }
-    if (best && best.score <= -10) break
+
+    if (hitOnThisPair) pairsWithLegalHits++
+    // Once we've compared at least 2 distinct shortest rail pairs and found a clean, clear 2-rail kick, stop
+    if (pairsWithLegalHits >= 2 && best && best.minBlockerClearanceM >= 0.05) break
   }
 
   return best
