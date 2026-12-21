@@ -24,6 +24,7 @@ import {
   ballGroupOf,
   createInitialGameState,
   evaluateGameShot,
+  gamePowerToSpeedMs,
   getLegalTargetBallIds,
   type GameMode,
   type GameState,
@@ -48,7 +49,7 @@ export const PoolMiniGame: React.FC = () => {
 
   const [aimAngle, setAimAngle] = useState<number>(0)
   const [fineAimDeg, setFineAimDeg] = useState<number>(0)
-  const [strike, setStrike] = useState<CueStrike>({ tipsRight: 0, tipsHigh: 0, power: 7 })
+  const [strike, setStrike] = useState<CueStrike>({ tipsRight: 0, tipsHigh: 0, power: 9 })
   const [isAimDragging, setIsAimDragging] = useState(false)
 
   // Live animation state while balls are rolling after a shot
@@ -84,7 +85,7 @@ export const PoolMiniGame: React.FC = () => {
     setGame(fresh)
     setAimAngle(0)
     setFineAimDeg(0)
-    setStrike({ tipsRight: 0, tipsHigh: 0, power: 8 }) // firm break default!
+    setStrike({ tipsRight: 0, tipsHigh: 0, power: 9 }) // explosive break power default!
   }
 
   const cueBall = getCueBall(game.layout)
@@ -124,12 +125,14 @@ export const PoolMiniGame: React.FC = () => {
   const handleShoot = useCallback(() => {
     if (isAnimating || game.winner !== null || !cueBall) return
 
+    const shotSpeedMs = gamePowerToSpeedMs(strike.power, game.isBreakShot)
     const sim = simulate(game.layout, strike, effectiveAimAngle, {
       recordPaths: false,
       recordFrames: true,
       frameIntervalMs: 16,
-      maxTimeSeconds: 14,
+      maxTimeSeconds: 16,
       clothSpeed,
+      speedMsOverride: shotSpeedMs,
     })
 
     const frames: SimulationFrame[] = sim.frames ?? []
@@ -273,6 +276,25 @@ export const PoolMiniGame: React.FC = () => {
             />
           </g>
         )}
+
+        {/* Highlight single required target ball (lowest ball in 9/10-ball, or the 8-ball when on the 8) */}
+        {!isAnimating && !game.isBreakShot && legalTargets.length === 1 && (() => {
+          const targetBall = game.layout.balls.find((b) => b.id === legalTargets[0])
+          if (!targetBall) return null
+          const tSvg = tableToSvg(targetBall.position)
+          return (
+            <circle
+              cx={tSvg.x}
+              cy={tSvg.y}
+              r={ballR + 14}
+              fill="none"
+              stroke="#facc15"
+              strokeWidth={4}
+              strokeDasharray="10 8"
+              opacity={0.78}
+            />
+          )
+        })()}
 
         {/* Miniclip live aim guideline */}
         {aimGuide && !isAnimating && (() => {
@@ -636,8 +658,15 @@ export const PoolMiniGame: React.FC = () => {
       <div className="card game-control-deck">
         <div className="game-power-col">
           <div className="game-power-header">
-            <span className="meta-label">Shot Power</span>
-            <strong className="game-power-readout">{Math.round(strike.power)} / 10</strong>
+            <span className="meta-label">
+              {game.isBreakShot ? 'Break Power' : 'Shot Power'}
+            </span>
+            <strong className="game-power-readout" data-testid="game-power-readout">
+              {strike.power % 1 === 0 ? strike.power : strike.power.toFixed(1)} / 10
+              {game.isBreakShot
+                ? ` · ~${Math.round(gamePowerToSpeedMs(strike.power, true) * 2.237)} mph`
+                : ''}
+            </strong>
           </div>
 
           <input
@@ -652,6 +681,26 @@ export const PoolMiniGame: React.FC = () => {
             aria-label="Shot power"
             data-testid="game-power-slider"
           />
+
+          <div className="quick-aim-chips" style={{ marginTop: '0.15rem' }}>
+            {[
+              { label: 'Touch 1', p: 1 },
+              { label: 'Soft 3', p: 3 },
+              { label: 'Med 5', p: 5 },
+              { label: 'Firm 7', p: 7 },
+              { label: game.isBreakShot ? 'Max Break 10' : 'Max 10', p: 10 },
+            ].map((preset) => (
+              <button
+                key={preset.p}
+                type="button"
+                className={`btn btn-sm ${Math.abs(strike.power - preset.p) < 0.25 ? 'btn-bih-active' : 'btn-ghost'}`}
+                disabled={isAnimating || game.winner !== null}
+                onClick={() => setStrike((prev) => ({ ...prev, power: preset.p }))}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
 
           <label className="sandbox-aim-slider" style={{ marginTop: '0.25rem' }}>
             <span className="meta-label">

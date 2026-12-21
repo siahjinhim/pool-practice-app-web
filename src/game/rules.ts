@@ -53,10 +53,52 @@ function otherPlayer(p: PlayerId): PlayerId {
 }
 
 /**
+ * Dedicated Play Pool mini-game power curve (in m/s):
+ * - Power 1 is a crisp, usable touch shot (0.82 m/s, ~2.1 m roll on medium cloth) — never dead-short!
+ * - Power 10 on normal shots is a 6.8 m/s (~15 mph) power stroke.
+ * - Power 10 on break shots reaches 9.4 m/s (~21 mph) so 8/9/10-ball racks explode open authentically!
+ */
+const GAME_NORMAL_SPEEDS_MS: readonly number[] = [
+  0.82, // 1: touch
+  1.18, // 2: soft
+  1.58, // 3: soft-medium
+  2.02, // 4: medium-soft
+  2.50, // 5: medium
+  3.05, // 6: medium-firm
+  3.70, // 7: firm
+  4.50, // 8: strong
+  5.50, // 9: hard
+  6.80, // 10: max power
+]
+
+const GAME_BREAK_SPEEDS_MS: readonly number[] = [
+  1.05, // 1: soft break
+  1.65, // 2
+  2.35, // 3
+  3.15, // 4
+  4.05, // 5
+  5.05, // 6
+  6.15, // 7
+  7.25, // 8: firm break
+  8.35, // 9: strong break
+  9.40, // 10: pro max break (~21 mph)
+]
+
+export function gamePowerToSpeedMs(power: number, isBreakShot: boolean): number {
+  const table = isBreakShot ? GAME_BREAK_SPEEDS_MS : GAME_NORMAL_SPEEDS_MS
+  const clamped = Math.max(1, Math.min(10, power))
+  const idx = clamped - 1
+  const lo = Math.floor(idx)
+  const hi = Math.min(9, Math.ceil(idx))
+  const t = idx - lo
+  return table[lo]! * (1 - t) + table[hi]! * t
+}
+
+/**
  * Build a tightly racked, zero-overlap opening break layout for 8-ball, 9-ball, or 10-ball.
  */
 export function createOpeningRack(mode: GameMode): Layout {
-  const sp = BALL_DIAMETER + 0.0012 // 1.2 mm tiny gap prevents solver interpenetration
+  const sp = BALL_DIAMETER + 0.00025 // ultra-tight 0.25 mm tournament rack spacing for explosive break transfer
   const rowDx = sp * Math.sqrt(3) / 2
   const balls: BallPlacement[] = [{ id: 'cue', position: { x: HEAD_SPOT.x, y: HEAD_SPOT.y } }]
 

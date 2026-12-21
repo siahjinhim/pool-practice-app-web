@@ -38,6 +38,8 @@ export interface SimulateOptions {
   recordFrames?: boolean
   /** Interval between recorded frames in ms (default 16 ms ~= 60 fps) */
   frameIntervalMs?: number
+  /** Optional explicit initial cue-ball speed in m/s (overrides strike.power mapping, e.g. for high-power break shots) */
+  speedMsOverride?: number
 }
 
 export interface SimulationResult {

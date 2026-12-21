@@ -6,6 +6,7 @@ import {
   createInitialGameState,
   createOpeningRack,
   evaluateGameShot,
+  gamePowerToSpeedMs,
   getLegalTargetBallIds,
 } from './rules'
 
@@ -138,5 +139,49 @@ describe('Play Pool Mini-Game — 8-Ball, 9-Ball & 10-Ball Rules Engine', () => 
     const illegalGuide = computeMiniclipAimGuide(balls[0]!.position, Math.PI, balls, [1])
     expect(illegalGuide.hitBallId).toBe(9)
     expect(illegalGuide.isLegalHit).toBe(false)
+  })
+
+  it('delivers an explosive, clean break scatter at Power 10 across 8-ball, 9-ball, and 10-ball with zero tunneling', () => {
+    for (const mode of ['8-ball', '9-ball', '10-ball'] as const) {
+      const state = createInitialGameState(mode)
+      const speedMs = gamePowerToSpeedMs(10, true)
+      expect(speedMs).toBeGreaterThanOrEqual(9.0)
+
+      const sim = simulate(state.layout, { tipsRight: 0, tipsHigh: 0, power: 10 }, 0, {
+        recordPaths: false,
+        maxTimeSeconds: 16,
+        speedMsOverride: speedMs,
+      })
+
+      expect(sim.stoppedCleanly).toBe(true)
+
+      // Count how many object balls moved > 15 cm OR were pocketed on the break
+      let scatteredCount = 0
+      for (const b of state.layout.balls) {
+        if (b.id === 'cue') continue
+        const endPos = sim.finalPositions[String(b.id)]
+        if (!endPos) {
+          scatteredCount++ // pocketed!
+        } else if (Math.hypot(endPos.x - b.position.x, endPos.y - b.position.y) > 0.15) {
+          scatteredCount++
+        }
+      }
+      const minExpected = mode === '8-ball' ? 9 : 6
+      expect(scatteredCount).toBeGreaterThanOrEqual(minExpected)
+
+      // Post-break layout must stay 100% valid (zero balls overlapping or outside rails)
+      const next = evaluateGameShot(state, sim)
+      expect(validateLayout(next.layout).valid).toBe(true)
+    }
+  })
+
+  it('makes Power 1 a crisp usable touch shot (~2 m roll) instead of stopping dead-short', () => {
+    const emptyTable = { balls: [{ id: 'cue' as const, position: { x: -1.0, y: 0 } }] }
+    const sim = simulate(emptyTable, { tipsRight: 0, tipsHigh: 0, power: 1 }, 0, {
+      recordPaths: false,
+      speedMsOverride: gamePowerToSpeedMs(1, false),
+    })
+    const travelM = sim.finalPositions['cue']!.x - -1.0
+    expect(travelM).toBeGreaterThan(1.4)
   })
 })

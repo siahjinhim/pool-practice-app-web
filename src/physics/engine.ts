@@ -218,7 +218,12 @@ export function simulate(
   const table = new Table(vendorBalls, bounceHanBlend)
 
   // Apply cue strike to cue ball
-  const speedMs = powerToSpeedMs(strike.power)
+  const speedMs =
+    options.speedMsOverride !== undefined
+      ? Math.max(0.1, Math.min(12, options.speedMsOverride))
+      : powerToSpeedMs(strike.power)
+  // Use finer sub-stepping (1/1024 s) for high-speed break shots (> 4.5 m/s) so tight 15-ball racks never tunnel or stall
+  const stepDt = speedMs > 4.5 ? SIMULATION_DT / 2 : SIMULATION_DT
   const offset = strikeToVendorOffset(strike)
   const struck = cueStrike(aimAngle, speedMs, offset, 0)
   const cueBall = vendorBalls[0]!
@@ -253,7 +258,7 @@ export function simulate(
   let nextFrameTimeMs = frameIntervalMs
   let elapsedMs = 0
 
-  const maxSteps = Math.ceil(maxTimeSeconds / SIMULATION_DT)
+  const maxSteps = Math.ceil(maxTimeSeconds / stepDt)
   let prevOutcomeCount = 0
   let stoppedCleanly = true
   const pathEndedInPocket = new Array<boolean>(vendorBalls.length).fill(false)
@@ -266,7 +271,7 @@ export function simulate(
     const preCueWx = cueBall.rvel.x
     const preCueWy = cueBall.rvel.y
 
-    const ok = table.advance(SIMULATION_DT)
+    const ok = table.advance(stepDt)
     if (!ok) {
       stoppedCleanly = false
       break
@@ -322,7 +327,7 @@ export function simulate(
       }
     }
     prevOutcomeCount = table.outcome.length
-    elapsedMs = (step + 1) * SIMULATION_DT * 1000
+    elapsedMs = (step + 1) * stepDt * 1000
 
     if (frames && elapsedMs >= nextFrameTimeMs) {
       frames.push(captureFrame(elapsedMs))
