@@ -176,8 +176,25 @@ export function simulate(
   options: SimulateOptions = {},
 ): SimulationResult {
   ensurePoolPhysicsConfigured()
+  const prevClothSpeed = activeClothSpeed
   if (options.clothSpeed && options.clothSpeed !== activeClothSpeed) {
     setClothSpeed(options.clothSpeed)
+  }
+  const hasCustomFriction =
+    options.rollingMuOverride !== undefined || options.slidingMuSOverride !== undefined
+  if (hasCustomFriction) {
+    const base = CLOTH_SPEED_PRESETS[activeClothSpeed]
+    setmu(options.rollingMuOverride ?? base.rollingFrictionMu)
+    setmuS(options.slidingMuSOverride ?? base.slidingFrictionMuS)
+  }
+
+  const restoreCustomFriction = () => {
+    if (hasCustomFriction) {
+      const base = CLOTH_SPEED_PRESETS[prevClothSpeed]
+      activeClothSpeed = prevClothSpeed
+      setmu(base.rollingFrictionMu)
+      setmuS(base.slidingFrictionMuS)
+    }
   }
 
   const recordPaths = options.recordPaths ?? true
@@ -189,6 +206,7 @@ export function simulate(
 
   const cuePlacement = layout.balls.find((b) => b.id === 'cue')
   if (!cuePlacement) {
+    restoreCustomFriction()
     return {
       paths: {},
       events: [],
@@ -264,6 +282,8 @@ export function simulate(
   const pathEndedInPocket = new Array<boolean>(vendorBalls.length).fill(false)
   let cueContactState: CueContactState | undefined
   let cueContactRollRatio: number | undefined
+  let firstCollisionElapsedMs: number | null = null
+  const stopAfterCollisionMs = options.stopAfterFirstCollisionMs
 
   for (let step = 0; step < maxSteps; step++) {
     const preCueVx = cueBall.vel.x
@@ -300,6 +320,7 @@ export function simulate(
               cueContactState = 'follow'
             }
           }
+          firstCollisionElapsedMs = (step + 1) * stepDt * 1000
           break
         }
       }
@@ -332,6 +353,14 @@ export function simulate(
     if (frames && elapsedMs >= nextFrameTimeMs) {
       frames.push(captureFrame(elapsedMs))
       nextFrameTimeMs = elapsedMs + frameIntervalMs
+    }
+
+    if (
+      stopAfterCollisionMs !== undefined &&
+      firstCollisionElapsedMs !== null &&
+      elapsedMs - firstCollisionElapsedMs >= stopAfterCollisionMs
+    ) {
+      break
     }
 
     if (table.allStationary()) {
@@ -429,6 +458,8 @@ export function simulate(
       }
     }
   }
+
+  restoreCustomFriction()
 
   return {
     paths,

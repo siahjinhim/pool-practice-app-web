@@ -5,6 +5,7 @@ import {
   HALF_LENGTH,
   HALF_WIDTH,
   HEAD_SPOT,
+  POCKETS,
   PoolTable,
   SVG_SCALE,
   SpinPowerDisplay,
@@ -21,11 +22,14 @@ import { CLOTH_SPEED_PRESETS, simulate, type ClothSpeed, type SimulationFrame } 
 import { sampleFrameLayout } from '../recommender/playback'
 import { computeMiniclipAimGuide } from './aimGuide'
 import {
+  GAME_CLOTH_FRICTION,
+  POCKET_LABELS,
   ballGroupOf,
   createInitialGameState,
   evaluateGameShot,
   gamePowerToSpeedMs,
   getLegalTargetBallIds,
+  type CallPocketSelection,
   type GameMode,
   type GameState,
 } from './rules'
@@ -50,6 +54,7 @@ export const PoolMiniGame: React.FC = () => {
   const [aimAngle, setAimAngle] = useState<number>(0)
   const [fineAimDeg, setFineAimDeg] = useState<number>(0)
   const [strike, setStrike] = useState<CueStrike>({ tipsRight: 0, tipsHigh: 0, power: 9 })
+  const [calledPocket, setCalledPocket] = useState<CallPocketSelection | null>(null)
   const [isAimDragging, setIsAimDragging] = useState(false)
 
   // Live animation state while balls are rolling after a shot
@@ -85,17 +90,39 @@ export const PoolMiniGame: React.FC = () => {
     setGame(fresh)
     setAimAngle(0)
     setFineAimDeg(0)
+    setCalledPocket(null)
     setStrike({ tipsRight: 0, tipsHigh: 0, power: 9 }) // explosive break power default!
   }
 
   const cueBall = getCueBall(game.layout)
   const legalTargets = useMemo(() => getLegalTargetBallIds(game), [game])
   const effectiveAimAngle = aimAngle + (fineAimDeg * Math.PI) / 180
+  const needsPocketCall = game.mode === '10-ball' && !game.isBreakShot && game.winner === null
+  const canShoot =
+    !isAnimating && game.winner === null && Boolean(cueBall) && (!needsPocketCall || calledPocket !== null)
+  const clothFriction = GAME_CLOTH_FRICTION[clothSpeed]
+  const shotSpeedMs = gamePowerToSpeedMs(strike.power, game.isBreakShot)
 
   const aimGuide = useMemo(() => {
     if (!cueBall || isAnimating || game.winner !== null) return null
-    return computeMiniclipAimGuide(cueBall.position, effectiveAimAngle, game.layout.balls, legalTargets)
-  }, [cueBall, effectiveAimAngle, game.layout.balls, game.winner, isAnimating, legalTargets])
+    return computeMiniclipAimGuide(cueBall.position, effectiveAimAngle, game.layout.balls, legalTargets, {
+      strike,
+      speedMsOverride: shotSpeedMs,
+      rollingMuOverride: clothFriction.rollingMu,
+      slidingMuSOverride: clothFriction.slidingMuS,
+    })
+  }, [
+    clothFriction.rollingMu,
+    clothFriction.slidingMuS,
+    cueBall,
+    effectiveAimAngle,
+    game.layout.balls,
+    game.winner,
+    isAnimating,
+    legalTargets,
+    shotSpeedMs,
+    strike,
+  ])
 
   const aimTowardPoint = (pt: Point) => {
     if (!cueBall || isAnimating || game.winner !== null) return
@@ -123,9 +150,8 @@ export const PoolMiniGame: React.FC = () => {
 
   // Execute shot with full physics & smooth 60fps cue-strike + rolling animation
   const handleShoot = useCallback(() => {
-    if (isAnimating || game.winner !== null || !cueBall) return
+    if (!canShoot || !cueBall) return
 
-    const shotSpeedMs = gamePowerToSpeedMs(strike.power, game.isBreakShot)
     const sim = simulate(game.layout, strike, effectiveAimAngle, {
       recordPaths: false,
       recordFrames: true,
@@ -133,11 +159,13 @@ export const PoolMiniGame: React.FC = () => {
       maxTimeSeconds: 16,
       clothSpeed,
       speedMsOverride: shotSpeedMs,
+      rollingMuOverride: clothFriction.rollingMu,
+      slidingMuSOverride: clothFriction.slidingMuS,
     })
 
     const frames: SimulationFrame[] = sim.frames ?? []
     const durationMs = Math.max(250, sim.durationMs ?? 800)
-    const nextGame = evaluateGameShot(game, sim)
+    const nextGame = evaluateGameShot(game, sim, needsPocketCall ? calledPocket : null)
 
     // Brief 90 ms forward cue-stick strike animation followed by physics ball playback
     const strikeAnimMs = 90
@@ -168,6 +196,7 @@ export const PoolMiniGame: React.FC = () => {
         setGame(nextGame)
         setAimAngle(defaultAimForState(nextGame))
         setFineAimDeg(0)
+        setCalledPocket(null)
         // Reset spin back to centre and comfortable medium power after break
         setStrike((prev) => ({
           tipsRight: 0,
@@ -182,7 +211,19 @@ export const PoolMiniGame: React.FC = () => {
     }
 
     rafRef.current = requestAnimationFrame(tick)
-  }, [clothSpeed, cueBall, effectiveAimAngle, game, isAnimating, strike])
+  }, [
+    calledPocket,
+    canShoot,
+    clothFriction.rollingMu,
+    clothFriction.slidingMuS,
+    clothSpeed,
+    cueBall,
+    effectiveAimAngle,
+    game,
+    needsPocketCall,
+    shotSpeedMs,
+    strike,
+  ])
 
   // Spacebar shortcut to shoot when not focused in a form field
   useEffect(() => {
@@ -194,14 +235,14 @@ export const PoolMiniGame: React.FC = () => {
       ) {
         return
       }
-      if (e.code === 'Space' && !isAnimating && game.winner === null) {
+      if (e.code === 'Space' && canShoot) {
         e.preventDefault()
         handleShoot()
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [game.winner, handleShoot, isAnimating])
+  }, [canShoot, handleShoot])
 
   // Remaining balls helper for scoreboard pills
   const remainingObjects = useMemo(
@@ -295,6 +336,64 @@ export const PoolMiniGame: React.FC = () => {
             />
           )
         })()}
+
+        {/* Interactive 10-Ball Call Pocket target rings right on the 6 table pockets */}
+        {needsPocketCall && !isAnimating && (
+          <g data-testid="table-call-pocket-rings">
+            {POCKETS.map((p) => {
+              const pSvg = tableToSvg(p.center)
+              const isSelected = calledPocket === p.id
+              const ringR = p.radius * SVG_SCALE + (isSelected ? 18 : 10)
+              return (
+                <g
+                  key={p.id}
+                  pointerEvents="auto"
+                  style={{ cursor: 'pointer' }}
+                  onPointerDown={(e) => {
+                    e.stopPropagation()
+                    setCalledPocket(p.id)
+                  }}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setCalledPocket(p.id)
+                  }}
+                  data-testid={`table-pocket-call-${p.id}`}
+                >
+                  <circle
+                    cx={pSvg.x}
+                    cy={pSvg.y}
+                    r={ringR + 18}
+                    fill="transparent"
+                  />
+                  <circle
+                    cx={pSvg.x}
+                    cy={pSvg.y}
+                    r={ringR}
+                    fill={isSelected ? 'rgba(250, 204, 21, 0.28)' : 'rgba(255, 255, 255, 0.06)'}
+                    stroke={isSelected ? '#facc15' : 'rgba(250, 204, 21, 0.55)'}
+                    strokeWidth={isSelected ? 9 : 4}
+                    strokeDasharray={isSelected ? undefined : '12 10'}
+                  />
+                  {isSelected && (
+                    <text
+                      x={pSvg.x}
+                      y={p.center.y > 0 ? pSvg.y + ringR + 36 : pSvg.y - ringR - 14}
+                      textAnchor="middle"
+                      fontSize={28}
+                      fontWeight="900"
+                      fill="#fef08a"
+                      stroke="#090d0b"
+                      strokeWidth={6}
+                      paintOrder="stroke"
+                    >
+                      CALLED
+                    </text>
+                  )}
+                </g>
+              )
+            })}
+          </g>
+        )}
 
         {/* Miniclip live aim guideline */}
         {aimGuide && !isAnimating && (() => {
@@ -600,7 +699,15 @@ export const PoolMiniGame: React.FC = () => {
               )
             ) : (
               <span className="muted-text" style={{ fontSize: '0.78rem' }}>
-                Target: <strong>{game.mode === '9-ball' ? '9-ball' : '10-ball'}</strong> to win
+                {game.mode === '10-ball' ? (
+                  <>
+                    <strong>Call Pocket</strong> · No early 10
+                  </>
+                ) : (
+                  <>
+                    Target: <strong>9-ball</strong> to win
+                  </>
+                )}
               </span>
             )}
           </div>
@@ -633,6 +740,49 @@ export const PoolMiniGame: React.FC = () => {
           </button>
         )}
       </div>
+
+      {/* 10-Ball Official WPA Call Pocket Bar */}
+      {needsPocketCall && (
+        <div
+          className={`call-pocket-bar ${calledPocket ? 'called' : 'pending'}`}
+          role="group"
+          aria-label="10-Ball call pocket"
+          data-testid="call-pocket-bar"
+        >
+          <span className="call-pocket-label">
+            {calledPocket === 'safety'
+              ? '10-Ball Call: Safe (No Call)'
+              : calledPocket
+                ? `10-Ball Called Pocket: ${POCKET_LABELS[calledPocket]}`
+                : '10-Ball Call Pocket (tap a pocket on the table or pick below):'}
+          </span>
+          <div className="call-pocket-chips">
+            {POCKETS.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                className={`btn btn-sm ${calledPocket === p.id ? 'btn-primary' : 'btn-secondary'}`}
+                aria-pressed={calledPocket === p.id}
+                disabled={isAnimating}
+                onClick={() => setCalledPocket(p.id)}
+                data-testid={`call-pocket-${p.id}`}
+              >
+                {POCKET_LABELS[p.id]}
+              </button>
+            ))}
+            <button
+              type="button"
+              className={`btn btn-sm ${calledPocket === 'safety' ? 'btn-bih-active' : 'btn-ghost'}`}
+              aria-pressed={calledPocket === 'safety'}
+              disabled={isAnimating}
+              onClick={() => setCalledPocket('safety')}
+              data-testid="call-pocket-safety"
+            >
+              Safe (No Call)
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Interactive Pool Table with Miniclip Cue Stick & Aiming Guide */}
       <PoolTable
@@ -724,10 +874,14 @@ export const PoolMiniGame: React.FC = () => {
               type="button"
               className="btn btn-primary btn-lg game-shoot-btn"
               onClick={handleShoot}
-              disabled={isAnimating || game.winner !== null || !cueBall}
+              disabled={!canShoot}
               data-testid="game-shoot-btn"
             >
-              {isAnimating ? 'Rolling…' : `SHOOT (Player ${game.currentPlayer})`}
+              {isAnimating
+                ? 'Rolling…'
+                : needsPocketCall && !calledPocket
+                  ? 'Call a Pocket (or Safe) First'
+                  : `SHOOT (Player ${game.currentPlayer})`}
             </button>
           </div>
           <p className="muted-text" style={{ margin: '0.25rem 0 0', fontSize: '0.78rem' }}>

@@ -2,19 +2,42 @@ import {
   BALL_DIAMETER,
   FOOT_SPOT,
   HEAD_SPOT,
+  clampToPlayingSurface,
   getSortedObjectBalls,
   resolveBallPosition,
   type BallId,
   type BallPlacement,
   type Layout,
   type ObjectBallId,
+  type PocketId,
   type Point,
 } from '../table/model'
-import type { SimulationResult } from '../physics'
+import type { ClothSpeed, SimulationResult } from '../physics'
 
 export type GameMode = '8-ball' | '9-ball' | '10-ball'
 export type PlayerId = 1 | 2
 export type BallGroup = 'solids' | 'stripes' | null
+export type CallPocketSelection = PocketId | 'safety'
+
+export const POCKET_LABELS: Record<PocketId, string> = {
+  'top-left': 'Top Left',
+  'top-middle': 'Top Side',
+  'top-right': 'Top Right',
+  'bottom-left': 'Bot Left',
+  'bottom-middle': 'Bot Side',
+  'bottom-right': 'Bot Right',
+}
+
+/**
+ * Play Pool mini-game cloth friction overrides (keeps Shot Helper's physics presets completely untouched).
+ * Medium cloth (mu = 0.025 -> a_roll ~ 0.173 m/s^2) matches real-world 9 ft pool hall cloth deceleration
+ * so normal shots stop crisply instead of skating endlessly like an ice rink!
+ */
+export const GAME_CLOTH_FRICTION: Record<ClothSpeed, { rollingMu: number; slidingMuS: number }> = {
+  slow: { rollingMu: 0.038, slidingMuS: 0.22 },
+  medium: { rollingMu: 0.025, slidingMuS: 0.17 },
+  fast: { rollingMu: 0.016, slidingMuS: 0.13 },
+}
 
 export interface GameState {
   mode: GameMode
@@ -53,22 +76,23 @@ function otherPlayer(p: PlayerId): PlayerId {
 }
 
 /**
- * Dedicated Play Pool mini-game power curve (in m/s):
- * - Power 1 is a crisp, usable touch shot (0.82 m/s, ~2.1 m roll on medium cloth) — never dead-short!
- * - Power 10 on normal shots is a 6.8 m/s (~15 mph) power stroke.
- * - Power 10 on break shots reaches 9.4 m/s (~21 mph) so 8/9/10-ball racks explode open authentically!
+ * Dedicated Play Pool mini-game power curve (in m/s), tuned to match GAME_CLOTH_FRICTION:
+ * - Power 1 (0.95 m/s): crisp, usable touch shot (~1.5 m roll on medium cloth).
+ * - Power 5 (2.05 m/s): natural medium stroke (~2.5 table lengths, settles crisply with no ice-skating).
+ * - Power 10 (4.60 m/s): hard power stroke for strong draw/follow without endless skating.
+ * - Break Power 10 (9.20 m/s, ~20.6 mph): pro break speed that explodes 8/9/10-ball racks open!
  */
 const GAME_NORMAL_SPEEDS_MS: readonly number[] = [
-  0.82, // 1: touch
-  1.18, // 2: soft
-  1.58, // 3: soft-medium
-  2.02, // 4: medium-soft
-  2.50, // 5: medium
-  3.05, // 6: medium-firm
-  3.70, // 7: firm
-  4.50, // 8: strong
-  5.50, // 9: hard
-  6.80, // 10: max power
+  0.95, // 1: touch
+  1.20, // 2: soft
+  1.46, // 3: soft-medium
+  1.74, // 4: medium-soft
+  2.05, // 5: medium
+  2.42, // 6: medium-firm
+  2.84, // 7: firm
+  3.34, // 8: strong
+  3.92, // 9: hard
+  4.60, // 10: max power
 ]
 
 const GAME_BREAK_SPEEDS_MS: readonly number[] = [
@@ -78,10 +102,10 @@ const GAME_BREAK_SPEEDS_MS: readonly number[] = [
   3.15, // 4
   4.05, // 5
   5.05, // 6
-  6.15, // 7
-  7.25, // 8: firm break
-  8.35, // 9: strong break
-  9.40, // 10: pro max break (~21 mph)
+  6.10, // 7
+  7.20, // 8: firm break
+  8.20, // 9: strong break
+  9.20, // 10: pro max break (~20.6 mph)
 ]
 
 export function gamePowerToSpeedMs(power: number, isBreakShot: boolean): number {
@@ -245,7 +269,8 @@ function spotBallCleanly(balls: BallPlacement[], id: BallId, preferred: Point): 
 }
 
 /**
- * Build post-shot layout from SimulationResult (keeping non-pocketed balls at finalPositions).
+ * Build post-shot layout from SimulationResult (keeping non-pocketed balls at finalPositions,
+ * cleanly clamped inside the playing surface with zero pocket-jaw/cluster overlap).
  */
 function buildLayoutAfterSim(prevLayout: Layout, sim: SimulationResult): Layout {
   const pocketedIds = new Set<BallId>(sim.pocketedBalls.map((p) => p.id))
@@ -254,17 +279,23 @@ function buildLayoutAfterSim(prevLayout: Layout, sim: SimulationResult): Layout 
     if (pocketedIds.has(b.id)) continue
     const pos = sim.finalPositions[String(b.id)]
     if (pos) {
-      balls.push({ id: b.id, position: { ...pos } })
+      const safePos = resolveBallPosition(pos, balls, b.id) ?? clampToPlayingSurface(pos)
+      balls.push({ id: b.id, position: { ...safePos } })
     }
   }
   return { balls }
 }
 
 /**
- * Evaluate a completed shot under official 8-ball, 9-ball, or 10-ball rules,
+ * Evaluate a completed shot under official 8-ball, 9-ball, or WPA 10-ball rules,
  * returning the updated GameState (next player turn, groups, fouls, Ball in Hand, or winner).
+ * For non-break 10-ball shots, `calledPocket` enforces official WPA Call Pocket + no early 10-ball win!
  */
-export function evaluateGameShot(state: GameState, sim: SimulationResult): GameState {
+export function evaluateGameShot(
+  state: GameState,
+  sim: SimulationResult,
+  calledPocket?: CallPocketSelection | null,
+): GameState {
   if (state.winner !== null) return state
 
   const shooter = state.currentPlayer
@@ -310,12 +341,11 @@ export function evaluateGameShot(state: GameState, sim: SimulationResult): GameS
     nextBalls = spotBallCleanly(nextBalls, 'cue', HEAD_SPOT)
   }
 
-  // ===================== 9-BALL & 10-BALL RULES =====================
-  if (state.mode === '9-ball' || state.mode === '10-ball') {
-    const moneyBall: ObjectBallId = state.mode === '9-ball' ? 9 : 10
-    const pottedMoneyBall = pottedObjects.includes(moneyBall)
+  // ===================== 9-BALL RULES =====================
+  if (state.mode === '9-ball') {
+    const pottedNine = pottedObjects.includes(9)
 
-    if (pottedMoneyBall && !foulReason) {
+    if (pottedNine && !foulReason) {
       return {
         ...state,
         layout: { balls: nextBalls },
@@ -325,18 +355,18 @@ export function evaluateGameShot(state: GameState, sim: SimulationResult): GameS
         pocketedByPlayer: nextPocketedByPlayer,
         winner: shooter,
         winReason: state.isBreakShot
-          ? `Player ${shooter} sank the ${moneyBall}-ball on the break!`
-          : `Player ${shooter} legally pocketed the ${moneyBall}-ball!`,
-        statusMessage: `🏆 Player ${shooter} wins the ${state.mode === '9-ball' ? '9-Ball' : '10-Ball'} rack!`,
+          ? `Player ${shooter} sank the 9-ball on the break!`
+          : `Player ${shooter} legally pocketed the 9-ball!`,
+        statusMessage: `🏆 Player ${shooter} wins the 9-Ball rack!`,
         lastShotFoul: false,
         shotCount: state.shotCount + 1,
       }
     }
 
-    // If money ball dropped on a foul, re-spot it near the foot spot
-    if (pottedMoneyBall && foulReason) {
-      nextBalls = spotBallCleanly(nextBalls, moneyBall, FOOT_SPOT)
-      nextPocketedByPlayer[shooter] = nextPocketedByPlayer[shooter].filter((id) => id !== moneyBall)
+    // If 9-ball dropped on a foul, re-spot it near the foot spot
+    if (pottedNine && foulReason) {
+      nextBalls = spotBallCleanly(nextBalls, 9, FOOT_SPOT)
+      nextPocketedByPlayer[shooter] = nextPocketedByPlayer[shooter].filter((id) => id !== 9)
     }
 
     if (foulReason) {
@@ -380,6 +410,231 @@ export function evaluateGameShot(state: GameState, sim: SimulationResult): GameS
       kitchenOnly: false,
       pocketedByPlayer: nextPocketedByPlayer,
       statusMessage: `Player ${opponent}'s turn${nextLowest ? ` — hit the ${nextLowest}-ball first.` : '.'}`,
+      lastShotFoul: false,
+      shotCount: state.shotCount + 1,
+    }
+  }
+
+  // ===================== OFFICIAL WPA 10-BALL RULES =====================
+  if (state.mode === '10-ball') {
+    const pottedTenRecord = sim.pocketedBalls.find((p) => p.id === 10)
+    const pottedTen = Boolean(pottedTenRecord)
+    const hadOtherBallsBefore = state.layout.balls.some((b) => b.id !== 'cue' && b.id !== 10)
+
+    // 10-Ball Opening Break: NO break-and-win on the 10-ball (always re-spots!)
+    if (state.isBreakShot) {
+      if (pottedTen) {
+        nextBalls = spotBallCleanly(nextBalls, 10, FOOT_SPOT)
+        nextPocketedByPlayer[shooter] = nextPocketedByPlayer[shooter].filter((id) => id !== 10)
+      }
+
+      if (foulReason) {
+        return {
+          ...state,
+          layout: { balls: nextBalls },
+          currentPlayer: opponent,
+          isBreakShot: false,
+          ballInHand: true,
+          kitchenOnly: false,
+          pocketedByPlayer: nextPocketedByPlayer,
+          statusMessage: `Foul on break: ${foulReason}${pottedTen ? ' (10-ball re-spotted)' : ''}. Ball in hand for Player ${opponent}!`,
+          lastShotFoul: true,
+          shotCount: state.shotCount + 1,
+        }
+      }
+
+      const nextLowest = getSortedObjectBalls({ balls: nextBalls })[0]?.id
+      if (pottedObjects.length > 0) {
+        const lowerPotted = pottedObjects.filter((id) => id !== 10)
+        const breakSummary = pottedTen
+          ? lowerPotted.length > 0
+            ? `10-ball re-spotted (no break win in 10-Ball) and ${lowerPotted.map((b) => `${b}-ball`).join(', ')} dropped`
+            : '10-ball dropped on break and was re-spotted (no break win in 10-Ball)'
+          : `Player ${shooter} potted ${pottedObjects.map((b) => `${b}-ball`).join(', ')} on the break`
+        return {
+          ...state,
+          layout: { balls: nextBalls },
+          currentPlayer: shooter,
+          isBreakShot: false,
+          ballInHand: false,
+          kitchenOnly: false,
+          pocketedByPlayer: nextPocketedByPlayer,
+          statusMessage: `${breakSummary}! Player ${shooter} shoots again — call a pocket${nextLowest ? ` (${nextLowest}-ball first)` : ''}.`,
+          lastShotFoul: false,
+          shotCount: state.shotCount + 1,
+        }
+      }
+
+      return {
+        ...state,
+        layout: { balls: nextBalls },
+        currentPlayer: opponent,
+        isBreakShot: false,
+        ballInHand: false,
+        kitchenOnly: false,
+        pocketedByPlayer: nextPocketedByPlayer,
+        statusMessage: `Dry break — Player ${opponent}'s turn! Call a pocket${nextLowest ? ` (hit ${nextLowest}-ball first)` : ''}.`,
+        lastShotFoul: false,
+        shotCount: state.shotCount + 1,
+      }
+    }
+
+    // 10-Ball Non-Break Foul -> re-spot 10-ball if it dropped, Ball in Hand for opponent
+    if (foulReason) {
+      if (pottedTen) {
+        nextBalls = spotBallCleanly(nextBalls, 10, FOOT_SPOT)
+        nextPocketedByPlayer[shooter] = nextPocketedByPlayer[shooter].filter((id) => id !== 10)
+      }
+      return {
+        ...state,
+        layout: { balls: nextBalls },
+        currentPlayer: opponent,
+        isBreakShot: false,
+        ballInHand: true,
+        kitchenOnly: false,
+        pocketedByPlayer: nextPocketedByPlayer,
+        statusMessage: `Foul: ${foulReason}${pottedTen ? ' (10-ball re-spotted)' : ''}. Ball in hand for Player ${opponent}!`,
+        lastShotFoul: true,
+        shotCount: state.shotCount + 1,
+      }
+    }
+
+    // Legal non-foul 10-Ball shot! Check Call Pocket & Early-10 rules.
+    const calledRealPocket: PocketId | null =
+      calledPocket && calledPocket !== 'safety' ? calledPocket : null
+    const lowerPottedInCalled = calledRealPocket
+      ? sim.pocketedBalls
+          .filter((p) => p.id !== 'cue' && p.id !== 10 && p.pocketId === calledRealPocket)
+          .map((p) => p.id as ObjectBallId)
+      : []
+
+    if (pottedTen) {
+      // Early 10-ball (while lower balls 1..9 were still on the table): NEVER wins, always re-spots!
+      if (hadOtherBallsBefore) {
+        nextBalls = spotBallCleanly(nextBalls, 10, FOOT_SPOT)
+        nextPocketedByPlayer[shooter] = nextPocketedByPlayer[shooter].filter((id) => id !== 10)
+        const nextLowest = getSortedObjectBalls({ balls: nextBalls })[0]?.id
+
+        if (lowerPottedInCalled.length > 0 && calledRealPocket) {
+          return {
+            ...state,
+            layout: { balls: nextBalls },
+            currentPlayer: shooter,
+            isBreakShot: false,
+            ballInHand: false,
+            kitchenOnly: false,
+            pocketedByPlayer: nextPocketedByPlayer,
+            statusMessage: `Early 10-ball re-spotted (no early win in 10-Ball). Player ${shooter} made ${lowerPottedInCalled.map((b) => `${b}-ball`).join(', ')} in ${POCKET_LABELS[calledRealPocket]} — shoot again${nextLowest ? ` (${nextLowest}-ball)` : ''}!`,
+            lastShotFoul: false,
+            shotCount: state.shotCount + 1,
+          }
+        }
+
+        return {
+          ...state,
+          layout: { balls: nextBalls },
+          currentPlayer: opponent,
+          isBreakShot: false,
+          ballInHand: false,
+          kitchenOnly: false,
+          pocketedByPlayer: nextPocketedByPlayer,
+          statusMessage: `Early 10-ball re-spotted (no early win in 10-Ball) — no foul, Player ${opponent}'s turn${nextLowest ? ` (${nextLowest}-ball first)` : ''}.`,
+          lastShotFoul: false,
+          shotCount: state.shotCount + 1,
+        }
+      }
+
+      // 10-ball WAS the final object ball on the table! Must drop into the CALLED pocket to win!
+      if (calledRealPocket && pottedTenRecord && pottedTenRecord.pocketId === calledRealPocket) {
+        return {
+          ...state,
+          layout: { balls: nextBalls },
+          isBreakShot: false,
+          ballInHand: false,
+          kitchenOnly: false,
+          pocketedByPlayer: nextPocketedByPlayer,
+          winner: shooter,
+          winReason: `Player ${shooter} legally called and pocketed the 10-ball in ${POCKET_LABELS[calledRealPocket]}!`,
+          statusMessage: `🏆 Player ${shooter} wins the 10-Ball rack!`,
+          lastShotFoul: false,
+          shotCount: state.shotCount + 1,
+        }
+      }
+
+      // Final 10-ball went into an UNCALLED pocket (or safety) -> re-spot 10-ball, no foul, pass turn!
+      nextBalls = spotBallCleanly(nextBalls, 10, FOOT_SPOT)
+      nextPocketedByPlayer[shooter] = nextPocketedByPlayer[shooter].filter((id) => id !== 10)
+      return {
+        ...state,
+        layout: { balls: nextBalls },
+        currentPlayer: opponent,
+        isBreakShot: false,
+        ballInHand: false,
+        kitchenOnly: false,
+        pocketedByPlayer: nextPocketedByPlayer,
+        statusMessage: `10-ball dropped in an uncalled pocket — re-spotted! No foul, Player ${opponent}'s turn.`,
+        lastShotFoul: false,
+        shotCount: state.shotCount + 1,
+      }
+    }
+
+    // 10-ball did NOT drop (clean legal shot)
+    const nextLowest = getSortedObjectBalls({ balls: nextBalls })[0]?.id
+
+    if (calledPocket === 'safety') {
+      return {
+        ...state,
+        layout: { balls: nextBalls },
+        currentPlayer: opponent,
+        isBreakShot: false,
+        ballInHand: false,
+        kitchenOnly: false,
+        pocketedByPlayer: nextPocketedByPlayer,
+        statusMessage: `Safety played — Player ${opponent}'s turn${nextLowest ? ` (hit ${nextLowest}-ball first)` : ''}.`,
+        lastShotFoul: false,
+        shotCount: state.shotCount + 1,
+      }
+    }
+
+    if (lowerPottedInCalled.length > 0 && calledRealPocket) {
+      return {
+        ...state,
+        layout: { balls: nextBalls },
+        currentPlayer: shooter,
+        isBreakShot: false,
+        ballInHand: false,
+        kitchenOnly: false,
+        pocketedByPlayer: nextPocketedByPlayer,
+        statusMessage: `Player ${shooter} called & potted ${lowerPottedInCalled.map((b) => `${b}-ball`).join(', ')} in ${POCKET_LABELS[calledRealPocket]}! Shoot again${nextLowest ? ` (next: ${nextLowest}-ball)` : ''}.`,
+        lastShotFoul: false,
+        shotCount: state.shotCount + 1,
+      }
+    }
+
+    if (pottedObjects.length > 0) {
+      return {
+        ...state,
+        layout: { balls: nextBalls },
+        currentPlayer: opponent,
+        isBreakShot: false,
+        ballInHand: false,
+        kitchenOnly: false,
+        pocketedByPlayer: nextPocketedByPlayer,
+        statusMessage: `Uncalled pocket (fluke) — no foul, Player ${opponent}'s turn${nextLowest ? ` (hit ${nextLowest}-ball first)` : ''}.`,
+        lastShotFoul: false,
+        shotCount: state.shotCount + 1,
+      }
+    }
+
+    return {
+      ...state,
+      layout: { balls: nextBalls },
+      currentPlayer: opponent,
+      isBreakShot: false,
+      ballInHand: false,
+      kitchenOnly: false,
+      pocketedByPlayer: nextPocketedByPlayer,
+      statusMessage: `Player ${opponent}'s turn — call a pocket${nextLowest ? ` (hit ${nextLowest}-ball first)` : ''}.`,
       lastShotFoul: false,
       shotCount: state.shotCount + 1,
     }

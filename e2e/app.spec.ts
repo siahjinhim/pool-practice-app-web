@@ -415,9 +415,12 @@ test.describe('Pool Practice App — End-to-End User Flows', () => {
     await expect(page.getByTestId('game-speed-btn')).toHaveText('2×')
     await page.getByTestId('game-shoot-btn').click()
 
-    // Wait for break shot animation to finish cleanly and update status banner
-    await expect(page.getByTestId('game-shoot-btn')).toBeEnabled({ timeout: 12000 })
+    // Wait for 10-Ball break shot animation to finish cleanly -> Call Pocket bar should appear & require a call!
+    await expect(page.getByTestId('call-pocket-bar')).toBeVisible({ timeout: 12000 })
     await expect(page.getByTestId('game-status-banner')).not.toContainText('Player 1 breaks')
+    await expect(page.getByTestId('game-shoot-btn')).toBeDisabled()
+    await page.getByTestId('call-pocket-top-right').click()
+    await expect(page.getByTestId('game-shoot-btn')).toBeEnabled()
 
     // Zero console errors and no horizontal page overflow
     const overflow = await page.evaluate(

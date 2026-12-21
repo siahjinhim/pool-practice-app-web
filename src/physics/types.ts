@@ -40,6 +40,12 @@ export interface SimulateOptions {
   frameIntervalMs?: number
   /** Optional explicit initial cue-ball speed in m/s (overrides strike.power mapping, e.g. for high-power break shots) */
   speedMsOverride?: number
+  /** Optional explicit rolling friction override (for realistic Play Pool cloth feel without altering Shot Helper calibration) */
+  rollingMuOverride?: number
+  /** Optional explicit sliding friction override */
+  slidingMuSOverride?: number
+  /** Optional early-stop duration (ms) after first ball-ball collision (for sub-millisecond exact aim-guide probes) */
+  stopAfterFirstCollisionMs?: number
 }
 
 export interface SimulationResult {
